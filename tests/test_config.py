@@ -34,16 +34,9 @@ class TestConfig:
         headers = config.headers
         assert headers["Authorization"] == "Bearer testapikey1234567890abcdef"
 
-    def test_headers_cached(self):
-        """Test headers are cached."""
-        config = Config.__new__(Config)
-        config._loaded = False
-        config.api_key = "abcdef1234567890abcdef1234567890"
-        config._headers = {}
-
-        headers1 = config.headers
-        headers2 = config.headers
-        assert headers1 is headers2
+    def test_headers_use_bearer_key(self):
+        config = Config(api_key="abcdef1234567890", _loaded=True)
+        assert config.headers == {"Authorization": "Bearer abcdef1234567890"}
 
     def test_validate_missing_api_key(self):
         """Test validation fails without API key."""

@@ -4,11 +4,19 @@ from __future__ import annotations
 
 import datetime
 import hashlib
+import json
+import logging
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..capture import Citation
+from ..utils.platform import config_dir
+
+logger = logging.getLogger(__name__)
+
+# Characters invalid in filenames or that break Obsidian [[wikilinks]].
+_UNSAFE_FILENAME = re.compile(r'[<>:"/\\|?*\n\r#^\[\]]')
 
 
 @dataclass
@@ -46,14 +54,13 @@ class CaptureSession:
             Note path like "00-Inbox/Capture_abc123.md"
         """
         preview = self.get_preview(40)
-        safe_preview = re.sub(r'[<>:"/\\|?*\n\r]', "", preview)
-        safe_preview = re.sub(r"\s+", " ", safe_preview).strip()
+        safe_preview = _UNSAFE_FILENAME.sub("", preview)
+        safe_preview = re.sub(r"\s+", " ", safe_preview).strip().lstrip(".")
 
-        # Add short hash to prevent collisions (6 hex chars).
-        # blake2b avoids both the weak-hash bandit warning and the
-        # used_for_security keyword, which isn't accepted by all hashlib builds.
+        # Short hash of content + timestamp: capturing the same text twice
+        # creates a second note instead of overwriting the first.
         content_hash = hashlib.blake2b(
-            (self.text or self.ocr_text or self.timestamp).encode(), digest_size=3
+            f"{self.timestamp}\0{self.text or self.ocr_text}".encode(), digest_size=3
         ).hexdigest()
         filename = f"{safe_preview}_{content_hash}.md"
 
@@ -61,6 +68,20 @@ class CaptureSession:
             directory = directory.rstrip("/") + "/"
             return f"{directory}{filename}"
         return filename
+
+    def title_for_filename(self, max_length: int = 100) -> str:
+        """A filename-safe title: the source's title, else a text preview."""
+        raw = (self.citation.title if self.citation else "") or self.get_preview(60)
+        raw = raw.removesuffix("...")
+        safe = _UNSAFE_FILENAME.sub(" ", raw)
+        safe = re.sub(r"\s+", " ", safe).strip(". ")
+        return safe[:max_length].rstrip() or "Clip"
+
+    def expand_target(self, target: str) -> str:
+        """Fill ``{title}`` and ``{date}`` placeholders in a target path."""
+        return target.replace("{title}", self.title_for_filename()).replace(
+            "{date}", self.timestamp[:10]
+        )
 
     def has_content(self) -> bool:
         """Check if any content was captured."""
@@ -89,14 +110,12 @@ class CaptureSession:
             try:
                 return path.read_text(encoding="utf-8")
             except OSError as e:
-                import logging
-                logging.getLogger(__name__).warning("Template file not found: %s", e)
+                logger.warning("Template file not found: %s", e)
                 return ""
 
         # Named template: check config templates dir
         if "{{" not in raw:
-            config_dir = Path.home() / ".config" / "obsidian-clipper" / "templates"
-            named_path = config_dir / f"{raw}.md"
+            named_path = config_dir() / "templates" / f"{raw}.md"
             if named_path.exists():
                 try:
                     return named_path.read_text(encoding="utf-8")
@@ -128,7 +147,9 @@ class CaptureSession:
             "citation": self.citation.format_markdown() if self.citation else "",
             "timestamp": self.timestamp,
             "tags": ", ".join(self.tags) if self.tags else "",
-            "source": (self.citation.source if self.citation and self.citation.source else ""),
+            "source": (
+                self.citation.source if self.citation and self.citation.source else ""
+            ),
             "source_type": (self.citation.source_type.value if self.citation else ""),
             "date": ts_parts[0] if ts_parts else "",
             "time": ts_parts[1] if len(ts_parts) > 1 else "",
@@ -145,7 +166,12 @@ class CaptureSession:
                 return ""
             return "".join(body.replace("{{this}}", item) for item in items)
 
-        content = re.sub(r"\{\{#each\s+(\w+)\}\}(.*?)\{\{/each\}\}", _eval_each, content, flags=re.DOTALL)
+        content = re.sub(
+            r"\{\{#each\s+(\w+)\}\}(.*?)\{\{/each\}\}",
+            _eval_each,
+            content,
+            flags=re.DOTALL,
+        )
 
         # Process {{#if field}}...{{/if}}
         def _eval_if(match: re.Match[str]) -> str:
@@ -154,7 +180,9 @@ class CaptureSession:
             value = subs.get(field, "")
             return body if value else ""
 
-        content = re.sub(r"\{\{#if\s+(\w+)\}\}(.*?)\{\{/if\}\}", _eval_if, content, flags=re.DOTALL)
+        content = re.sub(
+            r"\{\{#if\s+(\w+)\}\}(.*?)\{\{/if\}\}", _eval_if, content, flags=re.DOTALL
+        )
 
         # Process {{#unless field}}...{{/unless}}
         def _eval_unless(match: re.Match[str]) -> str:
@@ -163,19 +191,32 @@ class CaptureSession:
             value = subs.get(field, "")
             return body if not value else ""
 
-        content = re.sub(r"\{\{#unless\s+(\w+)\}\}(.*?)\{\{/unless\}\}", _eval_unless, content, flags=re.DOTALL)
+        content = re.sub(
+            r"\{\{#unless\s+(\w+)\}\}(.*?)\{\{/unless\}\}",
+            _eval_unless,
+            content,
+            flags=re.DOTALL,
+        )
 
-        # Replace all placeholders
-        for key, value in subs.items():
-            content = content.replace("{{" + key + "}}", value)
+        # Replace placeholders in a single pass so captured text that itself
+        # contains "{{...}}" is never re-substituted. Unknown keys are kept.
+        return re.sub(
+            r"\{\{(\w+)\}\}", lambda m: subs.get(m.group(1), m.group(0)), content
+        )
 
-        return content
+    def _url(self) -> str:
+        return (self.citation.url or "").strip() if self.citation else ""
 
     def _render_frontmatter(self, tags: list[str]) -> str:
-        if not tags:
-            return ""
-        tag_lines = "\n".join(f"  - {t.strip().lstrip('#')}" for t in tags if t.strip())
-        return f"---\ntags:\n{tag_lines}\n---\n\n"
+        lines = []
+        if tags:
+            lines.append("tags:")
+            lines.extend(f"  - {t.strip().lstrip('#')}" for t in tags if t.strip())
+        if self._url():
+            lines.append(
+                f"source: {json.dumps(self._url())}"
+            )  # JSON string = valid YAML
+        return "---\n" + "\n".join(lines) + "\n---\n\n" if lines else ""
 
     def _render_source_label(self) -> str:
         """Render source label for callout title."""
@@ -190,6 +231,9 @@ class CaptureSession:
         parts = []
         if title:
             display = title
+            if self._url():
+                safe = title.replace("[", "\\[").replace("]", "\\]")
+                display = f"[{safe}](<{self._url()}>)"
             if page:
                 display += f", p.{page}"
             parts.append(display)
@@ -300,7 +344,9 @@ class CaptureSession:
             retrieved = self.timestamp.split(" ")[0]
         cite = self.citation.format_apa() if self.citation else ""
         body = f"{cite} " if cite else ""
-        return f"\n---\n\n*Citation*: {body}Retrieved {retrieved}.\n"
+        url = self._url()
+        source = f", from <{url}>" if url else ""
+        return f"\n---\n\n*Citation*: {body}Retrieved {retrieved}{source}.\n"
 
     def get_preview(self, max_length: int = 50) -> str:
         """Get a short preview of captured content."""

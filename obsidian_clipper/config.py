@@ -6,15 +6,70 @@ import logging
 import os
 import re
 import threading
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .utils.platform import config_dir
+
 logger = logging.getLogger(__name__)
 
-try:
-    from dotenv import load_dotenv
-except ImportError:
-    load_dotenv = None  # type: ignore[assignment]
+DEFAULT_BASE_URL = "https://127.0.0.1:27124"
+DEFAULT_NOTE = "00-Inbox/Quick Captures.md"
+DEFAULT_ATTACHMENT_DIR = "Attachments/"
+
+_TRUE = ("true", "1", "yes", "on")
+_FALSE = ("false", "0", "no", "off")
+
+
+def read_env_file(path: Path) -> dict[str, str]:
+    """Parse a minimal ``.env`` file: ``KEY=VALUE`` lines, ``#`` comments,
+    optional ``export`` prefix and optional surrounding quotes."""
+    values: dict[str, str] = {}
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return values
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip().removeprefix("export ").strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        elif " #" in value:
+            value = value.split(" #", 1)[0].rstrip()
+        if key:
+            values[key] = value
+    return values
+
+
+def load_env_files(env_file: str | Path | None = None) -> None:
+    """Populate ``os.environ`` from .env files without overriding real env vars.
+
+    Precedence: real environment > explicit *env_file* (or
+    ``$XDG_CONFIG_HOME/obsidian-clipper/.env``) > ``./.env``.
+    """
+    paths = (
+        [Path(env_file)] if env_file else [config_dir() / ".env", Path.cwd() / ".env"]
+    )
+    for path in paths:
+        for key, value in read_env_file(path).items():
+            os.environ.setdefault(key, value)
+
+
+def parse_verify(value: str | None, default: bool | str = True) -> bool | str:
+    """Parse OBSIDIAN_VERIFY_SSL: a boolean, or a path to a CA/cert file to trust."""
+    if value is None or not value.strip():
+        return default
+    v = value.strip()
+    if v.lower() in _TRUE:
+        return True
+    if v.lower() in _FALSE:
+        return False
+    return str(Path(v).expanduser())
 
 
 @dataclass
@@ -22,61 +77,60 @@ class Config:
     """Configuration settings for Obsidian Clipper."""
 
     api_key: str = ""
-    base_url: str = "https://127.0.0.1:27124"
-    default_note: str = "00-Inbox/Quick Captures.md"
-    attachment_dir: str = "Attachments/"
-    verify_ssl: bool = True
+    base_url: str = DEFAULT_BASE_URL
+    default_note: str = DEFAULT_NOTE
+    attachment_dir: str = DEFAULT_ATTACHMENT_DIR
+    verify_ssl: bool | str = True
     timeout: int = 10
     ocr_language: str = "eng"
     ocr_psm: int | None = None
-    _headers: dict = field(default_factory=dict, repr=False)
     _loaded: bool = field(default=False, repr=False)
 
     def __post_init__(self) -> None:
         if not self._loaded:
             self.load()
 
-    def load(self, env_file: str | Path | None = None) -> None:
-        """Load configuration from environment variables and .env file."""
-        if load_dotenv is not None:
-            if env_file:
-                load_dotenv(env_file)
-            else:
-                load_dotenv()
-                config_dir = Path.home() / ".config" / "obsidian-clipper"
-                standard_env = config_dir / ".env"
-                if standard_env.exists():
-                    load_dotenv(standard_env, override=False)
+    def load(
+        self, env_file: str | Path | None = None, prefix: str | None = None
+    ) -> None:
+        """Load configuration from environment variables and .env files.
 
-        self.api_key = os.getenv("OBSIDIAN_API_KEY", self.api_key)
-        self.base_url = os.getenv("OBSIDIAN_BASE_URL", self.base_url)
-        self.default_note = os.getenv("OBSIDIAN_DEFAULT_NOTE", self.default_note)
-        self.attachment_dir = os.getenv("OBSIDIAN_ATTACHMENT_DIR", self.attachment_dir)
-        _verify_val = os.getenv("OBSIDIAN_VERIFY_SSL")
-        self.verify_ssl = (
-            _verify_val.lower() == "true" if _verify_val is not None else self.verify_ssl
+        With *prefix* (a vault name), ``OBSIDIAN_<PREFIX>_<KEY>`` takes
+        precedence over ``OBSIDIAN_<KEY>``.
+        """
+        load_env_files(env_file)
+        vault = f"OBSIDIAN_{prefix.upper()}_" if prefix else None
+
+        def env(key: str) -> str | None:
+            if vault and (val := os.environ.get(vault + key)) is not None:
+                return val
+            return os.environ.get("OBSIDIAN_" + key)
+
+        self.api_key = env("API_KEY") or self.api_key
+        self.base_url = (env("BASE_URL") or self.base_url).rstrip("/")
+        self.default_note = env("DEFAULT_NOTE") or self.default_note
+        self.attachment_dir = env("ATTACHMENT_DIR") or self.attachment_dir
+        self.verify_ssl = parse_verify(env("VERIFY_SSL"), self.verify_ssl)
+        raw_timeout = env("TIMEOUT")
+        if raw_timeout:
+            try:
+                self.timeout = int(raw_timeout)
+            except ValueError:
+                logger.warning(
+                    "Invalid OBSIDIAN_TIMEOUT %r, using %s", raw_timeout, self.timeout
+                )
+        self.ocr_language = self._normalize_ocr_language(
+            env("OCR_LANGUAGE") or self.ocr_language
         )
-        try:
-            self.timeout = int(os.getenv("OBSIDIAN_TIMEOUT", str(self.timeout)))
-        except (ValueError, TypeError):
-            logger.warning("Invalid OBSIDIAN_TIMEOUT value, using default: %s", self.timeout)
-        raw_ocr = os.getenv("OBSIDIAN_OCR_LANGUAGE", self.ocr_language)
-        self.ocr_language = self._normalize_ocr_language(raw_ocr)
-        raw_psm = os.getenv("OBSIDIAN_OCR_PSM")
+        raw_psm = env("OCR_PSM")
         if raw_psm:
             try:
                 self.ocr_psm = int(raw_psm)
             except ValueError:
                 logger.warning(
-                    "Invalid OBSIDIAN_OCR_PSM value %r, using auto-detect", raw_psm
+                    "Invalid OBSIDIAN_OCR_PSM %r, using auto-detect", raw_psm
                 )
-
-        # A trailing slash turns "/vault/..." into "//vault/..." — the REST
-        # plugin's Express router matches no route and answers 404 40400.
-        self.base_url = self.base_url.rstrip("/")
-
         self._loaded = True
-        self._headers = {}
 
     @staticmethod
     def _normalize_ocr_language(value: str) -> str:
@@ -84,31 +138,39 @@ class Config:
 
     @property
     def headers(self) -> dict[str, str]:
-        if not self._headers:
-            self._headers = {"Authorization": f"Bearer {self.api_key}"}
-        return self._headers
+        return {"Authorization": f"Bearer {self.api_key}"}
 
     def validate(self) -> list[str]:
         """Validate configuration and return list of errors."""
         errors = []
         if not self.api_key:
-            errors.append("API key is required. Set OBSIDIAN_API_KEY environment variable.")
+            errors.append("API key is required. Set OBSIDIAN_API_KEY or run --setup.")
         elif len(self.api_key) < 10:
-            errors.append("API key appears too short. Check your Obsidian Local REST API settings.")
+            errors.append(
+                "API key appears too short. Check your Obsidian Local REST API settings."
+            )
         elif not re.fullmatch(r"[0-9a-fA-F]+", self.api_key):
-            errors.append("API key should be a hex string. Check Obsidian Local REST API settings.")
+            errors.append(
+                "API key should be a hex string. Check Obsidian Local REST API settings."
+            )
 
         if not self.base_url:
             errors.append("Base URL is required.")
         elif not self.base_url.startswith(("http://", "https://")):
-            errors.append(f"Base URL must start with http:// or https:// (got: {self.base_url}).")
+            errors.append(
+                f"Base URL must start with http:// or https:// (got: {self.base_url})."
+            )
 
+        if isinstance(self.verify_ssl, str) and not Path(self.verify_ssl).is_file():
+            errors.append(
+                f"OBSIDIAN_VERIFY_SSL certificate file not found: {self.verify_ssl}"
+            )
         if not self.default_note:
             errors.append("Default note path is required.")
         if not isinstance(self.timeout, int) or self.timeout <= 0:
-            errors.append(f"Timeout must be a positive integer (got: {self.timeout!r}).")
-        if not self.ocr_language:
-            errors.append("OCR language is required (default: 'eng').")
+            errors.append(
+                f"Timeout must be a positive integer (got: {self.timeout!r})."
+            )
         return errors
 
     def is_valid(self) -> bool:
@@ -135,128 +197,74 @@ def set_config(config: Config) -> None:
         _config = config
 
 
+def get_vault_config(vault_name: str) -> Config:
+    """Get a Config for a named vault (``OBSIDIAN_<VAULT>_*`` overrides)."""
+    config = Config(_loaded=True)
+    config.load(prefix=vault_name)
+    return config
+
+
 # --- Capture Profiles ---
 
-PROFILES: dict[str, dict[str, str | bool | int]] = {
+PROFILES: dict[str, dict[str, str | bool]] = {
     "research": {
         "tags": "research,reading",
         "note": "00-Inbox/Research Note.md",
         "ocr": True,
         "append": True,
     },
-    "quick": {
-        "tags": "quick-capture",
-        "note": "00-Inbox/",
-        "ocr": False,
-    },
-    "code": {
-        "tags": "code,snippet",
-        "note": "Code Snippets/",
-        "ocr": False,
-    },
-    "web": {
-        "tags": "web,article",
-        "note": "Web Clippings/",
-        "ocr": True,
-    },
+    "quick": {"tags": "quick-capture", "note": "00-Inbox/", "ocr": False},
+    "code": {"tags": "code,snippet", "note": "Code Snippets/", "ocr": False},
+    "web": {"tags": "web,article", "note": "Web Clippings/", "ocr": True},
 }
 
 
-def _load_user_profiles() -> dict[str, dict[str, str | bool | int]]:
-    """Load user-defined profiles from ~/.config/obsidian-clipper/profiles.toml."""
-    config_path = Path.home() / ".config" / "obsidian-clipper" / "profiles.toml"
+def _load_user_profiles() -> dict[str, dict[str, str | bool]]:
+    """Load user-defined profiles from ``<config dir>/profiles.toml``."""
+    config_path = config_dir() / "profiles.toml"
     if not config_path.exists():
         return {}
-
     try:
-        try:
-            import tomllib  # type: ignore[import-not-found]
-        except ImportError:
-            import tomli as tomllib  # type: ignore[import-not-found]
-
         with open(config_path, "rb") as f:
             data = tomllib.load(f)
-    except Exception as e:
+    except (OSError, tomllib.TOMLDecodeError) as e:
         logger.warning("Failed to load user profiles from %s: %s", config_path, e)
         return {}
 
-    profiles: dict[str, dict[str, str | bool | int]] = {}
+    profiles: dict[str, dict[str, str | bool]] = {}
     raw_profiles = data.get("profiles", data)
     if not isinstance(raw_profiles, dict):
         return profiles
-
     for name, values in raw_profiles.items():
         if not isinstance(values, dict):
             continue
-        profile: dict[str, str | bool | int] = {}
-        if "tags" in values:
-            profile["tags"] = str(values["tags"])
-        if "note" in values:
-            profile["note"] = str(values["note"])
-        if "ocr" in values:
-            profile["ocr"] = bool(values["ocr"])
-        if "append" in values:
-            profile["append"] = bool(values["append"])
+        profile: dict[str, str | bool] = {}
+        for key in ("tags", "note"):
+            if key in values:
+                profile[key] = str(values[key])
+        for key in ("ocr", "append"):
+            if key in values:
+                profile[key] = bool(values[key])
         if profile:
             profiles[name] = profile
-
     return profiles
 
 
-def _all_profiles() -> dict[str, dict[str, str | bool | int]]:
-    """Get built-in + user-defined profiles merged."""
-    merged = dict(PROFILES)
-    merged.update(_load_user_profiles())
-    return merged
-
-
-def get_profile(name: str) -> dict[str, str | bool | int]:
-    """Get a capture profile, with optional env overrides."""
-    all_profiles = _all_profiles()
+def get_profile(name: str) -> dict[str, str | bool]:
+    """Get a capture profile, with optional ``OBSIDIAN_PROFILE_<NAME>_*`` env overrides."""
+    all_profiles = {**PROFILES, **_load_user_profiles()}
     profile = all_profiles.get(name)
     if profile is None:
-        raise ValueError(f"Unknown profile '{name}'. Available: {', '.join(sorted(all_profiles))}")
+        raise ValueError(
+            f"Unknown profile '{name}'. Available: {', '.join(sorted(all_profiles))}"
+        )
 
     env_prefix = f"OBSIDIAN_PROFILE_{name.upper()}_"
-    overrides: dict[str, str | bool | int] = {}
+    overrides: dict[str, str | bool] = {}
     for key, value in os.environ.items():
         if key.startswith(env_prefix):
-            field = key[len(env_prefix):].lower()
-            if field in ("ocr", "append"):
-                # Boolean fields: accept true/1/yes/on (case-insensitive).
-                overrides[field] = value.strip().lower() in ("true", "1", "yes", "on")
-            else:
-                overrides[field] = value
+            fld = key[len(env_prefix) :].lower()
+            overrides[fld] = (
+                value.strip().lower() in _TRUE if fld in ("ocr", "append") else value
+            )
     return {**profile, **overrides}
-
-
-def get_vault_config(vault_name: str) -> Config:
-    """Get a Config instance for a named vault."""
-    prefix = f"OBSIDIAN_{vault_name.upper()}_"
-
-    def _env(suffix: str, fallback: str) -> str:
-        return os.environ.get(f"{prefix}{suffix}", os.environ.get(f"OBSIDIAN_{suffix}", fallback))
-
-    config = Config(
-        api_key=_env("API_KEY", ""),
-        base_url=_env("BASE_URL", "https://127.0.0.1:27124").rstrip("/"),
-        default_note=_env("DEFAULT_NOTE", "00-Inbox/Quick Captures.md"),
-        attachment_dir=_env("ATTACHMENT_DIR", "Attachments/"),
-        _loaded=True,
-    )
-    verify_val = os.environ.get(f"{prefix}VERIFY_SSL", os.environ.get("OBSIDIAN_VERIFY_SSL"))
-    config.verify_ssl = verify_val.lower() == "true" if verify_val is not None else True
-    try:
-        config.timeout = int(os.environ.get(f"{prefix}TIMEOUT", os.environ.get("OBSIDIAN_TIMEOUT", "10")))
-    except (ValueError, TypeError):
-        config.timeout = 10
-    config.ocr_language = Config._normalize_ocr_language(
-        os.environ.get(f"{prefix}OCR_LANGUAGE", os.environ.get("OBSIDIAN_OCR_LANGUAGE", "eng"))
-    )
-    psm_val = os.environ.get(f"{prefix}OCR_PSM", os.environ.get("OBSIDIAN_OCR_PSM"))
-    if psm_val:
-        try:
-            config.ocr_psm = int(psm_val)
-        except ValueError:
-            config.ocr_psm = None
-    return config

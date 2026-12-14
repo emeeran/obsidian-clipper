@@ -10,22 +10,13 @@ from .._version import __version__
 from ..utils.logging import setup_logging as setup_structured_logging
 
 
-def setup_logging(verbose: bool = False, debug: bool = False, quiet: bool = False) -> None:
-    """Configure logging level.
+def setup_logging(verbose: bool = False, debug: bool = False) -> None:
+    """Configure logging: console WARNING by default, -v INFO, --debug DEBUG.
 
-    Default level is INFO so capture/API failures are visible on the hotkey path
-    (the CLI is usually launched from a keyboard shortcut with no terminal).
-    Use --quiet for WARNING (errors only via notifications) or --debug for DEBUG.
-    Log file location can be set via the LOG_FILE environment variable.
+    Errors always reach the user as desktop notifications; set LOG_FILE (or
+    --log-file) to keep an INFO-level record of hotkey-launched runs.
     """
-    if debug:
-        level = "DEBUG"
-    elif quiet:
-        level = "WARNING"
-    else:
-        level = "INFO"
-
-    # Check for log file from environment or config
+    level = "DEBUG" if debug else "INFO" if verbose else "WARNING"
     log_file = os.environ.get("LOG_FILE")
     json_format = os.environ.get("LOG_FORMAT", "").lower() == "json"
 
@@ -36,7 +27,7 @@ def setup_logging(verbose: bool = False, debug: bool = False, quiet: bool = Fals
     )
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse command-line arguments."""
     parser = argparse.ArgumentParser(
         prog="obsidian-clipper",
@@ -47,6 +38,7 @@ Examples:
   %(prog)s -s                 # Capture text + screenshot + OCR + citation
   %(prog)s -n "Notes/Journal" # Use custom target note
   %(prog)s --ocr-lang deu     # Use German OCR language
+  %(prog)s --setup            # Interactive first-time setup
 
 Environment variables:
   LOG_FILE    Path to log file for persistent logging
@@ -62,16 +54,9 @@ Environment variables:
         help="Capture screenshot in addition to text",
     )
     parser.add_argument(
-        "-o",
-        "--ocr",
-        action="store_true",
-        default=True,
-        help="Perform OCR on screenshot (enabled by default; use --no-ocr to disable)",
-    )
-    parser.add_argument(
         "--no-ocr",
         action="store_true",
-        help="Disable OCR processing on screenshot",
+        help="Skip OCR on the screenshot (OCR is on by default)",
     )
     parser.add_argument(
         "--selection",
@@ -106,7 +91,8 @@ Environment variables:
         "--image-format",
         choices=["png", "webp", "jpeg"],
         default="png",
-        help="Image format for screenshots (default: png)",
+        help="Image format for screenshots (default: png; webp/jpeg need the "
+        "optional Pillow extra)",
     )
     parser.add_argument(
         "--image-quality",
@@ -117,9 +103,28 @@ Environment variables:
         help="Image quality for compression (1-100, default: 85)",
     )
     parser.add_argument(
+        "--setup",
         "--config-ui",
+        dest="setup",
         action="store_true",
-        help="Launch the configuration TUI",
+        help="Interactive setup: API key, URL, note paths, TLS certificate",
+    )
+    parser.add_argument(
+        "--install-extension",
+        action="store_true",
+        help="Register the Chrome/Chromium/Brave extension host and show how to "
+        "load the extension",
+    )
+    parser.add_argument(
+        "--install-shortcuts",
+        action="store_true",
+        help="Register global shortcuts (Ctrl+Alt+C text, Ctrl+Alt+S screenshot) "
+        "on GNOME; print the steps for KDE, Sway and Hyprland",
+    )
+    parser.add_argument(
+        "--uninstall-shortcuts",
+        action="store_true",
+        help="Remove the shortcuts added by --install-shortcuts",
     )
     parser.add_argument(
         "--dry-run",
@@ -146,7 +151,12 @@ Environment variables:
         "-a",
         "--append",
         action="store_true",
-        help="Append to existing note instead of creating a new one",
+        help="Append to the target note (the default when the target ends in .md)",
+    )
+    parser.add_argument(
+        "--new-note",
+        action="store_true",
+        help="Create a new note per capture, in the folder of a .md target",
     )
     parser.add_argument(
         "--annotate",
@@ -165,7 +175,7 @@ Environment variables:
     )
     parser.add_argument(
         "--screenshot-tool",
-        choices=["auto", "flameshot", "grim", "scrot"],
+        choices=["auto", "flameshot", "gnome-screenshot", "spectacle", "grim", "scrot"],
         default="auto",
         help="Screenshot tool to use (default: auto-detect)",
     )
@@ -173,17 +183,12 @@ Environment variables:
         "-v",
         "--verbose",
         action="store_true",
-        help="Enable verbose output",
+        help="Show INFO-level logs on the console",
     )
     parser.add_argument(
         "--debug",
         action="store_true",
         help="Enable debug logging",
-    )
-    parser.add_argument(
-        "--quiet",
-        action="store_true",
-        help="Reduce logging to WARNING (errors only)",
     )
     parser.add_argument(
         "--log-file",
@@ -202,7 +207,7 @@ Environment variables:
         version=f"%(prog)s {__version__}",
     )
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     # Handle log file from CLI args (overrides environment)
     if args.log_file:

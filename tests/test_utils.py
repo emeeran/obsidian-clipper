@@ -12,7 +12,6 @@ from obsidian_clipper.utils import (
     notify,
     notify_error,
     notify_success,
-    notify_warning,
     run_command_safely,
 )
 
@@ -94,11 +93,6 @@ class TestNotifications:
     def test_notify_error_helper(self, mock_notify):
         notify_error("Title", "Message")
         mock_notify.assert_called_once_with("Title", "Message", "critical")
-
-    @patch("obsidian_clipper.utils.notification.notify")
-    def test_notify_warning_helper(self, mock_notify):
-        notify_warning("Title", "Message")
-        mock_notify.assert_called_once_with("Title", "Message", "low")
 
     @patch("obsidian_clipper.utils.notification.run_command_safely")
     def test_notify_string_urgency(self, mock_run):

@@ -69,3 +69,6 @@ lcaude_conv*.md
 
 #Ignore vscode AI rules
 .github/instructions/codacy.instructions.md
+
+# Local conversation logs
+conv-*.md

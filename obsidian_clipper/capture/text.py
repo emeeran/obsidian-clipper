@@ -1,163 +1,160 @@
-"""Text capture utilities."""
+"""Text capture: selected text and active-window title."""
 
 from __future__ import annotations
 
+import ast
 import json
 import logging
 import subprocess
+from collections.abc import Callable
 
 from ..utils.command import CommandError, run_command_safely
+from ..utils.platform import detect_compositor, detect_display_server
 
 logger = logging.getLogger(__name__)
 
 
-def get_selected_text(selection: str = "primary") -> str:
-    """Grab currently highlighted text from primary selection or clipboard.
-
-    Tries X11 (xclip) first, then falls back to Wayland (wl-paste). By default
-    reads the primary selection; pass ``selection="clipboard"`` to read the
-    clipboard instead — useful on Wayland, where many apps never populate the
-    primary selection.
-
-    Args:
-        selection: Which selection to read — "primary" (default) or "clipboard".
-
-    Returns:
-        Selected text, or empty string if nothing selected or tools unavailable.
-    """
-    # Try xclip first (X11). xclip uses the same names for both selections.
+def _run(cmd: list[str]) -> str:
+    """Run *cmd* and return stripped stdout, or "" if missing/failed."""
     try:
-        result = run_command_safely(
-            ["xclip", "-o", "-selection", selection],
-            timeout=5,
-            check=True,
-        )
-        text = result.stdout.strip()
-        if text:
-            return text
+        return run_command_safely(cmd, timeout=5, check=True).stdout.strip()
     except FileNotFoundError:
-        logger.debug("xclip not found (install: sudo apt install xclip)")
-    except (CommandError, subprocess.TimeoutExpired):
+        logger.debug("%s not installed", cmd[0])
+    except (CommandError, subprocess.TimeoutExpired, OSError):
         pass
-
-    # Fallback to wl-paste (Wayland)
-    try:
-        cmd = ["wl-paste"]
-        if selection == "primary":
-            cmd.append("-p")
-        result = run_command_safely(cmd, timeout=5, check=True)
-        text = result.stdout.strip()
-        if text:
-            return text
-    except FileNotFoundError:
-        logger.debug("wl-paste not found (install: sudo apt install wl-clipboard)")
-    except (CommandError, subprocess.TimeoutExpired):
-        pass
-
     return ""
+
+
+def get_selected_text(selection: str = "primary") -> str:
+    """Return highlighted text from the primary selection (default) or clipboard.
+
+    Uses wl-paste on Wayland and xclip on X11, trying the other tool only as
+    a fallback (e.g. XWayland apps).
+    """
+    xclip = ["xclip", "-o", "-selection", selection]
+    wl_paste = ["wl-paste"] + (["-p"] if selection == "primary" else [])
+    order = (
+        [wl_paste, xclip] if detect_display_server() == "wayland" else [xclip, wl_paste]
+    )
+    for cmd in order:
+        text = _run(cmd)
+        if text:
+            return text
+    return ""
+
+
+def _xdotool_title() -> str:
+    return _run(["xdotool", "getactivewindow", "getwindowname"])
+
+
+def _hyprctl_title() -> str:
+    out = _run(["hyprctl", "activewindow", "-j"])
+    try:
+        return str(json.loads(out).get("title", "")).strip() if out else ""
+    except (json.JSONDecodeError, AttributeError):
+        return ""
+
+
+def _find_focused(node: dict) -> str:
+    if node.get("focused"):
+        return str(node.get("name") or "")
+    for child in node.get("nodes", []) + node.get("floating_nodes", []):
+        title = _find_focused(child)
+        if title:
+            return title
+    return ""
+
+
+def _swaymsg_title() -> str:
+    out = _run(["swaymsg", "-t", "get_tree"])
+    try:
+        return _find_focused(json.loads(out)).strip() if out else ""
+    except (json.JSONDecodeError, AttributeError):
+        return ""
+
+
+def _kdotool_title() -> str:
+    """KDE Plasma (Wayland): kdotool, an xdotool clone that talks to KWin."""
+    return _run(["kdotool", "getactivewindow", "getwindowname"])
+
+
+def _gdbus_shell_call(object_path: str, method: str, *args: str) -> str:
+    """Call a GNOME Shell extension's D-Bus method; return its string result.
+
+    gdbus prints the reply as a GVariant tuple such as ``('[{...}]',)``.
+    """
+    out = _run(
+        [
+            "gdbus",
+            "call",
+            "--session",
+            "--dest",
+            "org.gnome.Shell",
+            "--object-path",
+            object_path,
+            "--method",
+            method,
+            *args,
+        ]
+    )
+    try:
+        value = ast.literal_eval(out) if out else ()
+    except (ValueError, SyntaxError):
+        return ""
+    return (
+        value[0]
+        if isinstance(value, tuple) and value and isinstance(value[0], str)
+        else ""
+    )
+
+
+def _gnome_focused_window_title() -> str:
+    """GNOME: the "Focused Window D-Bus" extension."""
+    out = _gdbus_shell_call(
+        "/org/gnome/shell/extensions/FocusedWindow",
+        "org.gnome.shell.extensions.FocusedWindow.Get",
+    )
+    try:
+        return str(json.loads(out).get("title") or "").strip() if out else ""
+    except (json.JSONDecodeError, AttributeError):
+        return ""
+
+
+def _gnome_window_calls_title() -> str:
+    """GNOME: the "Window Calls" extension.
+
+    Older versions put the title in List(); newer ones need GetTitle(id).
+    """
+    path = "/org/gnome/Shell/Extensions/Windows"
+    iface = "org.gnome.Shell.Extensions.Windows"
+    out = _gdbus_shell_call(path, f"{iface}.List")
+    try:
+        windows = json.loads(out) if out else []
+        focused = next(w for w in windows if isinstance(w, dict) and w.get("focus"))
+    except (json.JSONDecodeError, TypeError, StopIteration):
+        return ""
+    if focused.get("title"):
+        return str(focused["title"]).strip()
+    if "id" not in focused:
+        return ""
+    return _gdbus_shell_call(path, f"{iface}.GetTitle", str(focused["id"])).strip()
 
 
 def get_active_window_title() -> str:
-    """Get the title of the currently active window.
+    """Return the active window's title, or "" if unavailable.
 
-    Tries xdotool (X11), then falls back to Wayland tools (hyprctl, swaymsg).
-
-    Returns:
-        Window title, or empty string if unavailable.
+    Queries only the tools for the running compositor (Hyprland, Sway, KDE,
+    GNOME) and falls back to xdotool (X11 / XWayland windows).
     """
-    # Try xdotool (X11)
-    try:
-        result = run_command_safely(
-            ["xdotool", "getactivewindow", "getwindowname"],
-            timeout=5,
-            check=True,
-        )
-        title = result.stdout.strip()
+    getters_by_compositor: dict[str | None, list[Callable[[], str]]] = {
+        "hyprland": [_hyprctl_title],
+        "sway": [_swaymsg_title],
+        "kde": [_kdotool_title],
+        "gnome": [_gnome_focused_window_title, _gnome_window_calls_title],
+    }
+    getters = getters_by_compositor.get(detect_compositor(), []) + [_xdotool_title]
+    for getter in getters:
+        title = getter()
         if title:
             return title
-    except FileNotFoundError:
-        logger.debug("xdotool not found (install: sudo apt install xdotool)")
-    except (CommandError, subprocess.TimeoutExpired):
-        pass
-
-    # Try hyprctl (Hyprland)
-    try:
-        result = run_command_safely(
-            ["hyprctl", "activewindow", "-j"],
-            timeout=5,
-            check=True,
-        )
-        data = json.loads(result.stdout)
-        title = str(data.get("title", "")).strip()
-        if title:
-            return title
-    except FileNotFoundError:
-        logger.debug("hyprctl not found (install Hyprland window manager)")
-    except (CommandError, subprocess.TimeoutExpired, json.JSONDecodeError, KeyError):
-        pass
-
-    # Try swaymsg (Sway)
-    try:
-        result = run_command_safely(
-            ["swaymsg", "-t", "get_tree"],
-            timeout=5,
-            check=True,
-        )
-        data = json.loads(result.stdout)
-
-        def _find_focused(node: dict) -> str:
-            if node.get("focused"):
-                return str(node.get("name", ""))
-            for child in node.get("nodes", []):
-                title = _find_focused(child)
-                if title:
-                    return title
-            for child in node.get("floating_nodes", []):
-                title = _find_focused(child)
-                if title:
-                    return title
-            return ""
-
-        title = _find_focused(data).strip()
-        if title:
-            return title
-    except FileNotFoundError:
-        logger.debug("swaymsg not found (install: sudo apt install sway)")
-    except (CommandError, subprocess.TimeoutExpired, json.JSONDecodeError):
-        pass
-
     return ""
-
-
-def copy_to_clipboard(text: str, clipboard: str = "clipboard") -> bool:
-    """Copy text to system clipboard.
-
-    Args:
-        text: Text to copy.
-        clipboard: Which clipboard to use ('clipboard', 'primary', 'secondary').
-
-    Returns:
-        True if successful.
-    """
-    # Try xclip first
-    try:
-        run_command_safely(
-            ["xclip", "-selection", clipboard],
-            input_text=text,
-            check=True,
-        )
-        return True
-    except (CommandError, FileNotFoundError):
-        pass
-
-    # Try wl-copy (Wayland)
-    try:
-        cmd = ["wl-copy"]
-        if clipboard == "primary":
-            cmd.append("--primary")
-        run_command_safely(cmd, input_text=text, check=True)
-        return True
-    except (CommandError, FileNotFoundError):
-        pass
-
-    return False

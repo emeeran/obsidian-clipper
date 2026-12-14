@@ -1,36 +1,16 @@
-"""Obsidian Clipper - Capture content to Obsidian via Local REST API.
+"""Obsidian Clipper - capture text, screenshots and OCR to Obsidian.
 
-A modular Python tool for capturing text, screenshots, and OCR content
-directly to Obsidian notes using the Local REST API plugin.
+Primarily a CLI (``obsidian-clipper``). The small public API:
 
-Example usage:
-    from obsidian_clipper import ObsidianClient, get_selected_text, get_citation
+    from obsidian_clipper import ObsidianClient
 
-    client = ObsidianClient()
-    text = get_selected_text()
-    citation = get_citation()
-
-    content = f"> {text}\\n{citation.format_markdown()}"
-    client.append_to_note("Notes.md", content)
+    with ObsidianClient() as client:
+        client.append_to_note("Notes.md", "> captured text\\n")
 """
 
 from __future__ import annotations
 
 from ._version import __version__
-from .capture import (
-    Citation,
-    ScreenshotCapture,
-    SourceType,
-    copy_to_clipboard,
-    create_temp_screenshot,
-    get_active_window_title,
-    get_citation,
-    get_selected_text,
-    ocr_image,
-    parse_browser_citation,
-    parse_pdf_citation,
-    take_screenshot,
-)
 from .config import Config, get_config, set_config
 from .exceptions import (
     APIConnectionError,
@@ -40,46 +20,24 @@ from .exceptions import (
     ConfigurationError,
     OCRError,
     PathSecurityError,
+    ScreenshotCancelled,
     ScreenshotError,
 )
-from .obsidian import ObsidianClient, validate_path
-from .utils import notify, notify_error, notify_success
+from .obsidian import ObsidianClient
 
 __all__ = [
-    # Version
     "__version__",
-    # Configuration
     "Config",
     "get_config",
     "set_config",
-    # Exceptions
+    "ObsidianClient",
     "ClipperError",
     "ConfigurationError",
     "APIConnectionError",
     "APIRequestError",
     "CaptureError",
     "ScreenshotError",
+    "ScreenshotCancelled",
     "OCRError",
     "PathSecurityError",
-    # API Client
-    "ObsidianClient",
-    "validate_path",
-    # Capture utilities
-    "get_selected_text",
-    "get_active_window_title",
-    "copy_to_clipboard",
-    "take_screenshot",
-    "ocr_image",
-    "create_temp_screenshot",
-    "ScreenshotCapture",
-    # Citation
-    "Citation",
-    "SourceType",
-    "get_citation",
-    "parse_pdf_citation",
-    "parse_browser_citation",
-    # Notifications
-    "notify",
-    "notify_success",
-    "notify_error",
 ]

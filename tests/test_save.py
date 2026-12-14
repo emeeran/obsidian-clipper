@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
+import pytest
+
+from obsidian_clipper.exceptions import APIConnectionError
 from obsidian_clipper.workflow import (
     CaptureSession,
     process_and_save_content,
@@ -18,7 +21,7 @@ class TestUploadScreenshot:
         assert upload_screenshot(session, client) is False
         client.upload_image.assert_not_called()
 
-    def test_successful_upload_sets_flag_and_cleans_temp(self, tmp_path):
+    def test_successful_upload_sets_flag_and_keeps_temp_for_caller(self, tmp_path):
         shot = tmp_path / "cap.png"
         shot.write_bytes(b"\x89PNG\r\n\x1a\n")
         session = CaptureSession(screenshot_path=shot, img_filename="cap.png")
@@ -27,9 +30,9 @@ class TestUploadScreenshot:
 
         assert upload_screenshot(session, client) is True
         assert session.screenshot_success is True
-        assert not shot.exists()  # temp file removed
+        assert shot.exists()  # caller (main) owns cleanup; queue may still need it
 
-    def test_failed_upload_still_cleans_temp(self, tmp_path):
+    def test_failed_upload_leaves_flag_false(self, tmp_path):
         shot = tmp_path / "cap.png"
         shot.write_bytes(b"\x89PNG\r\n\x1a\n")
         session = CaptureSession(screenshot_path=shot, img_filename="cap.png")
@@ -38,7 +41,6 @@ class TestUploadScreenshot:
 
         assert upload_screenshot(session, client) is False
         assert session.screenshot_success is False
-        assert not shot.exists()  # cleanup is unconditional (never leaks)
 
 
 class TestProcessAndSaveContent:
@@ -86,3 +88,10 @@ class TestProcessAndSaveContent:
             is False
         )
         client.append_to_note.assert_not_called()
+
+    def test_connection_error_propagates(self):
+        session = CaptureSession(text="hello")
+        client = MagicMock()
+        client.create_note.side_effect = APIConnectionError("down")
+        with pytest.raises(APIConnectionError):
+            process_and_save_content(session, client, target_dir="Inbox/")

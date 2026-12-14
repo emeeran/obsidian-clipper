@@ -1,0 +1,24 @@
+[Desktop Entry]
+Type=Application
+Name=Obsidian Clipper
+GenericName=Clip to Obsidian
+Comment=Capture selected text or a screenshot (with OCR) into your Obsidian vault
+Exec=obsidian-clipper
+Icon=obsidian-clipper
+Terminal=false
+StartupNotify=false
+Categories=Utility;
+Keywords=obsidian;clip;capture;clipper;screenshot;ocr;notes;citation;
+Actions=screenshot;clipboard;shortcuts;
+
+[Desktop Action screenshot]
+Name=Screenshot + OCR
+Exec=obsidian-clipper -s
+
+[Desktop Action clipboard]
+Name=Capture Clipboard
+Exec=obsidian-clipper --selection clipboard
+
+[Desktop Action shortcuts]
+Name=Install Keyboard Shortcuts (Ctrl+Alt+C / Ctrl+Alt+S)
+Exec=obsidian-clipper --install-shortcuts

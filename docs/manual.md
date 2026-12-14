@@ -1,6 +1,6 @@
 # Obsidian Clipper — User Manual
 
-> Complete reference for Obsidian Clipper v1.0.1
+> Complete reference for Obsidian Clipper v1.0.5
 
 Obsidian Clipper is a Linux command-line tool that captures content —
 highlighted text, screenshots, and OCR-extracted text — and saves it directly to
@@ -20,6 +20,7 @@ readers, EPUB readers, browsers, and code editors.
 - [Citation Detection](#citation-detection)
 - [Capture Profiles](#capture-profiles)
 - [Multi-Vault Support](#multi-vault-support)
+- [Browser Extension](#browser-extension-chrome--chromium--brave)
 - [Template System](#template-system)
 - [CLI Reference](#cli-reference)
 - [Output Format](#output-format)
@@ -47,9 +48,9 @@ readers, EPUB readers, browsers, and code editors.
 - **Fast** — runs in your graphical session; text and citation detection happen concurrently.
 - **Secure** — path-traversal protection on every API path, no shell injection (all subprocess
   calls use arg lists), API keys kept in the environment.
-- **Resilient** — automatic retries with backoff, an `obsidian://` URI fallback when the API is
-  unreachable, and actionable errors (e.g. when no display server is detected).
-- **Scriptable** — usable as a CLI *and* as a Python library.
+- **Resilient** — captures made while Obsidian is closed are queued locally and delivered
+  automatically; actionable errors (e.g. when no display server is detected).
+- **Lightweight** — no required Python dependencies (stdlib only); Pillow is an optional extra.
 
 ---
 
@@ -57,7 +58,7 @@ readers, EPUB readers, browsers, and code editors.
 
 ### Requirements
 
-- **Python 3.10+**
+- **Python 3.11+** (no other Python packages required)
 - The Obsidian **Local REST API** community plugin
 - A handful of system tools, depending on your display server
 
@@ -95,15 +96,40 @@ sudo apt install wl-clipboard grim slurp tesseract-ocr libnotify-bin
 Window-title detection on Wayland additionally requires your compositor's tool:
 `hyprctl` (Hyprland) or `swaymsg` (Sway).
 
+**Wayland — GNOME:**
+
+```bash
+sudo apt install wl-clipboard gnome-screenshot tesseract-ocr libnotify-bin
+```
+
+`grim` does not work on GNOME. Screenshots use `gnome-screenshot -a`, with
+`flameshot` as a fallback. GNOME has no built-in way to query the focused
+window, so window titles need one of these Shell extensions:
+[Focused Window D-Bus](https://extensions.gnome.org/extension/5592/focused-window-d-bus/)
+or [Window Calls](https://extensions.gnome.org/extension/4724/window-calls/).
+They are read via `gdbus`. Without either, only XWayland windows get a title
+(via `xdotool`).
+
+**Wayland — KDE Plasma:**
+
+```bash
+sudo apt install wl-clipboard kde-spectacle tesseract-ocr libnotify-bin
+cargo install kdotool   # window titles; not packaged in Debian/Ubuntu
+```
+
+Screenshots use `spectacle --region`, with `flameshot` as a fallback.
+
 ### Python package
 
 ```bash
 # Using uv (recommended)
-uv sync
-uv pip install -e .
+uv pip install .
 
 # Using pip
-pip install -e .
+pip install .
+
+# Optional: webp/jpeg screenshots and better OCR on dark-mode screenshots
+pip install '.[image]'
 ```
 
 For a stable, isolated install that puts `obsidian-clipper` on `PATH`:
@@ -116,7 +142,7 @@ uv tool install .     # or: pipx install .
 
 ```bash
 obsidian-clipper --version
-# obsidian-clipper 1.0.1
+# obsidian-clipper 1.0.5
 ```
 
 ---
@@ -134,25 +160,26 @@ obsidian-clipper --version
 1. **Settings → Community plugins → Local REST API**
 2. Copy the **API Key** shown in the settings
 
-### 3. Configure the clipper
+### 3. Run the setup wizard
 
 ```bash
-mkdir -p ~/.config/obsidian-clipper
-cp .env.example ~/.config/obsidian-clipper/.env
-nano ~/.config/obsidian-clipper/.env     # paste your API key
+obsidian-clipper --setup
 ```
 
-You can also place a `.env` in your project directory (it takes precedence over
-the user config dir).
+It asks for the API key, base URL, default note and attachment folder, offers
+to download and trust the plugin's self-signed TLS certificate, tests the
+connection, and saves everything to `~/.config/obsidian-clipper/.env` (mode
+`0600`). Existing settings in that file are kept.
 
-### 4. Test the connection
+Prefer editing by hand? `cp .env.example ~/.config/obsidian-clipper/.env`.
+
+### 4. Preview a capture
 
 ```bash
 obsidian-clipper --dry-run
 ```
 
-If the connection works you'll see a markdown preview of the capture. If not,
-check your API key and base URL (see [Troubleshooting](#troubleshooting)).
+Prints the markdown a capture would produce, without contacting Obsidian.
 
 ---
 
@@ -166,25 +193,26 @@ All configuration is done via environment variables or `.env` files.
 |----------|------|---------|-------------|
 | `OBSIDIAN_API_KEY` | string | — | **Required.** Local REST API key (hex string, 10+ chars). |
 | `OBSIDIAN_BASE_URL` | string | `https://127.0.0.1:27124` | API base URL. Must start with `http://` or `https://`. |
-| `OBSIDIAN_DEFAULT_NOTE` | string | `00-Inbox/Quick Captures.md` | Default target note. |
+| `OBSIDIAN_DEFAULT_NOTE` | string | `00-Inbox/Quick Captures.md` | Default target: a `.md` note is appended to; a folder (ending `/`) gets a new note per capture. May contain `{title}` / `{date}`. |
 | `OBSIDIAN_ATTACHMENT_DIR` | string | `Attachments/` | Directory for uploaded images. |
-| `OBSIDIAN_VERIFY_SSL` | bool | `true` | Verify TLS certificates. Set `false` for self-signed certs. |
+| `OBSIDIAN_VERIFY_SSL` | bool / path | `true` | `true` verifies against system CAs; a **path to a certificate file** trusts that cert (what `--setup` configures for the plugin's self-signed cert); `false` disables verification. |
 | `OBSIDIAN_TIMEOUT` | int | `10` | API request timeout (seconds). |
 | `OBSIDIAN_OCR_LANGUAGE` | string | `eng` | Tesseract language code. Supports combos: `eng+deu`. |
 | `OBSIDIAN_OCR_PSM` | int | auto | Pin Tesseract page-segmentation mode (e.g. `6`). Default tries 3 and 6, keeping the higher-confidence result. |
-| `OBSIDIAN_VAULT_NAME` | string | — | Vault name used by the `obsidian://` URI fallback. |
 | `LOG_FILE` | path | — | Optional log file (rotated, 5 MB × 3). |
 | `LOG_FORMAT` | string | `text` | Set to `json` for structured JSON log lines. |
 
 > **Log level** is controlled by the `--verbose` (INFO) and `--debug` (DEBUG)
-> flags, not an env var. The default level is `WARNING`.
+> flags, not an env var. The console default is `WARNING`; a `LOG_FILE` always
+> records at least `INFO`.
 
 ### Config file locations
 
-Config is loaded in order (later files do **not** override values already set):
+Precedence, highest first (a value set earlier is never overridden):
 
-1. `.env` in the current working directory
-2. `~/.config/obsidian-clipper/.env`
+1. Real environment variables
+2. `$XDG_CONFIG_HOME/obsidian-clipper/.env` (default `~/.config/obsidian-clipper/.env`)
+3. `.env` in the current working directory
 
 ### Example `.env`
 
@@ -194,7 +222,7 @@ OBSIDIAN_API_KEY=a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4
 
 # Connection
 OBSIDIAN_BASE_URL=https://127.0.0.1:27124
-OBSIDIAN_VERIFY_SSL=false
+OBSIDIAN_VERIFY_SSL=~/.config/obsidian-clipper/obsidian.crt
 OBSIDIAN_TIMEOUT=15
 
 # Targets
@@ -204,29 +232,26 @@ OBSIDIAN_ATTACHMENT_DIR=Attachments/
 # OCR
 OBSIDIAN_OCR_LANGUAGE=eng
 
-# Vault name (used by the obsidian:// URI fallback)
-OBSIDIAN_VAULT_NAME=My Vault
-
 # Logging
 LOG_FILE=/tmp/obsidian-clipper.log
 LOG_FORMAT=text
 ```
 
-### Configuration TUI
+### Setup wizard
 
 ```bash
-obsidian-clipper --config-ui
+obsidian-clipper --setup      # --config-ui still works as an alias
 ```
 
-An interactive terminal UI to set your API key, base URL, default note, and
-attachment directory. Saved files are mode `0600` (owner-only).
+Plain terminal prompts (no extra dependencies). Only the keys it asks about are
+updated; everything else in the `.env` is preserved. Saved files are mode `0600`.
 
 ### Validation rules
 
 - **API key** — required, must be hexadecimal, ≥ 10 characters
 - **Base URL** — required, must start with `http://` or `https://`
 - **Timeout** — must be a positive integer
-- **OCR language** — must be non-empty (defaults to `eng`)
+- **Certificate** — if `OBSIDIAN_VERIFY_SSL` is a path, the file must exist
 
 ---
 
@@ -276,10 +301,13 @@ obsidian-clipper -s
 **How it works:**
 
 1. Captures the active window title *before* the screenshot tool grabs focus.
-2. Launches your screenshot tool (`flameshot`, `grim`+`slurp`, or `scrot`).
+2. Launches your screenshot tool (`flameshot`, `gnome-screenshot`, `spectacle`, `grim`+`slurp`, or `scrot`).
 3. You select an area on screen.
-4. The image is optimised (format conversion + compression) and uploaded.
-5. If OCR is on, Tesseract extracts text from the image.
+4. If OCR is on, Tesseract extracts text from the image.
+5. The image is converted if `--image-format` asks for it, then uploaded.
+
+Pressing **Esc** cancels cleanly — no second selection tool is launched and
+nothing is saved.
 
 **Screenshot tools:**
 
@@ -287,9 +315,14 @@ obsidian-clipper -s
 |------|---------------|----------|
 | `flameshot` | X11 | Area selection, annotation, GUI editor |
 | `scrot` | X11 | Simple area selection |
-| `grim` + `slurp` | Wayland | Area selection |
+| `grim` + `slurp` | Wayland (Sway, Hyprland, wlroots) | Area selection |
+| `gnome-screenshot` | GNOME (X11 or Wayland) | Area selection |
+| `spectacle` | KDE Plasma (X11 or Wayland) | Region selection |
 
-Override the auto-detected tool:
+Auto-detection picks the order from the session: `gnome-screenshot` → `flameshot`
+on GNOME Wayland, `spectacle` → `flameshot` on KDE Wayland, `grim` → `flameshot`
+on other Wayland compositors, and `flameshot` → `grim` → `scrot` on X11. It moves
+on only when a tool is missing or fails; pressing Esc cancels the capture. Override it:
 
 ```bash
 obsidian-clipper -s --screenshot-tool grim
@@ -305,6 +338,10 @@ obsidian-clipper -s --no-ocr     # OCR off
 obsidian-clipper -s --ocr-lang deu        # German
 obsidian-clipper -s --ocr-lang eng+deu    # Multi-language
 ```
+
+Tesseract runs page-segmentation modes 3 and 6 in parallel and keeps the more
+confident result. With the optional Pillow extra, the image is also
+pre-processed (grayscale, contrast, dark-mode inversion) for better accuracy.
 
 The OCR language must match an installed Tesseract pack:
 
@@ -328,20 +365,45 @@ obsidian-clipper -s --image-format webp --image-quality 80
 obsidian-clipper -s --image-format jpeg --image-quality 90
 ```
 
+`webp` and `jpeg` need the optional Pillow extra (`pip install
+'obsidian-clipper[image]'`); without it the screenshot is kept as PNG and a
+warning is logged.
+
 | Format | Default quality | Notes |
 |--------|----------------|-------|
-| `png` (default) | lossless | Best for text screenshots |
+| `png` (default) | lossless | Best for text screenshots; uploaded as captured |
 | `webp` | 85 | Strong compression, smaller files (uploaded as `image/webp`) |
 | `jpeg` | 85 | Smallest files, lossy |
 
-### Append vs. create — `--append`
+### Append vs. create — `--new-note`
 
-By default a new note is created inside the target directory. Pass `--append`
-(with a note path) to append to an existing note instead:
+The target decides. A target ending in `.md` names a note, and each capture is
+appended to it; the note is created if it doesn't exist. A folder target
+(ending in `/`) gets a new note per capture. To get a new note per capture
+next to a `.md` target instead, pass `--new-note`:
 
 ```bash
-obsidian-clipper --append -n "Journal.md"
+obsidian-clipper -n "Journal.md"              # append to Journal.md
+obsidian-clipper -n "Clippings/"              # new note in Clippings/
+obsidian-clipper --new-note                   # new note in the default note's folder
 ```
+
+The success notification shows where the capture went.
+
+#### One note per source — `{title}`
+
+A target may contain `{title}` (the source's title: page, PDF or window,
+falling back to the start of the text) and `{date}` (`YYYY-MM-DD`):
+
+```bash
+# .env
+OBSIDIAN_DEFAULT_NOTE=00-Inbox/00-Transit/clipped/{title}.md
+```
+
+The first clip from a source creates `clipped/<title>.md`, and later clips from
+the same source are appended to it. Characters that can't go in a filename or
+that break Obsidian links (`/ : # ^ [ ] | ? *` …) are replaced, and titles are
+capped at 100 characters.
 
 ### Daily / periodic notes — `--daily`
 
@@ -353,8 +415,6 @@ community plugin):
 obsidian-clipper --daily
 ```
 
-The Python API exposes `append_periodic_note(period, content)` for
-`daily`, `weekly`, `monthly`, `quarterly`, and `yearly` periods (validated).
 
 ### Open after capture — `--open`
 
@@ -372,11 +432,12 @@ Choose the target note interactively with `fzf` (or `rofi` as fallback):
 obsidian-clipper --pick
 ```
 
-The picker lists every `.md` file in your vault.
+The picker lists every `.md` note in your vault (one search request).
 
 ### Preview without saving — `--dry-run`
 
-Prints the markdown that *would* be saved, then exits:
+Prints the markdown that *would* be saved, then exits. No API key or running
+Obsidian is needed:
 
 ```bash
 obsidian-clipper --dry-run
@@ -519,6 +580,40 @@ obsidian-clipper --vault personal --profile research -s
 
 ---
 
+## Browser Extension (Chrome / Chromium / Brave)
+
+Clips the selection **with the page's real URL** — window titles alone never
+include it. The extension hands the clip to `obsidian-clipper` through Chrome
+native messaging, so captures use your normal config, desktop notifications
+and the offline queue.
+
+**Install** (once, after installing the `.deb` or `uv tool install .`):
+
+```bash
+obsidian-clipper --install-extension
+```
+
+This registers the native host for every Chromium-based browser it finds under
+`~/.config` (the `.deb` also registers it system-wide for Chrome and Chromium)
+and opens `chrome://extensions`. There: enable **Developer mode** → **Load
+unpacked** → choose the folder it prints (`/usr/share/obsidian-clipper/chrome-extension`
+for the `.deb`). The extension ID is always `jnolbkfdldehbipfckoemnoenfkjfonb`.
+
+**Use:** select text, then click the toolbar button, press **Alt+Shift+O**, or
+right-click → **Clip to Obsidian** / **Clip to today's daily note**. With nothing
+selected, the page is clipped as a link. The toolbar badge shows ✓ or ! (hover
+for the reason).
+
+Notes include the URL in the frontmatter (`source:`), as a link on the callout
+title, and in the citation (`Retrieved …, from <url>`); the citation's container
+is the site (e.g. `nature.com`).
+
+The extension needs your config in `~/.config/obsidian-clipper/.env` (run
+`obsidian-clipper --setup`) — the browser doesn't start the host in your project
+directory.
+
+---
+
 ## Template System
 
 Customise the capture body with templates. A template is resolved in this order:
@@ -585,26 +680,27 @@ obsidian-clipper -s --template "{{#if ocr}}## OCR\n{{ocr}}{{/if}}{{#if text}}\n#
 | Flag | Short | Type | Default | Description |
 |------|-------|------|---------|-------------|
 | `--screenshot` | `-s` | flag | off | Capture a screenshot (in addition to / instead of text) |
-| `--ocr` | `-o` | flag | on | Run OCR on the screenshot (default on) |
-| `--no-ocr` | | flag | off | Disable OCR |
+| `--no-ocr` | | flag | off | Skip OCR (OCR is on by default) |
 | `--selection` | | choice | `primary` | Text source: `primary` or `clipboard` |
 | `--note PATH` | `-n` | string | config | Target note / directory |
 | `--tags TAGS` | `-t` | string | — | Comma-separated tags |
 | `--template TMPL` | | string | — | Inline / named / `@file` template |
 | `--ocr-lang LANG` | | string | config | Tesseract language code |
-| `--image-format` | | choice | `png` | `png` · `webp` · `jpeg` |
+| `--image-format` | | choice | `png` | `png` · `webp` · `jpeg` (webp/jpeg need Pillow) |
 | `--image-quality` | | int | `85` | Image quality (1–100) |
-| `--screenshot-tool` | | choice | `auto` | `auto` · `flameshot` · `grim` · `scrot` |
+| `--screenshot-tool` | | choice | `auto` | `auto` · `flameshot` · `gnome-screenshot` · `spectacle` · `grim` · `scrot` |
 | `--profile NAME` | `-p` | string | — | Use a capture profile |
-| `--append` | `-a` | flag | off | Append to an existing note |
+| `--append` | `-a` | flag | off | Append to the target note (default for `.md` targets) |
+| `--new-note` | | flag | off | New note per capture, in the folder of a `.md` target |
 | `--annotate` | | flag | off | Open in the Flameshot editor first |
 | `--daily` | | flag | off | Append to today's daily note |
 | `--pick` | | flag | off | Interactive note picker (`fzf`/`rofi`) |
 | `--open` | | flag | off | Open the note in Obsidian after saving |
 | `--vault NAME` | | string | — | Use a named vault config |
 | `--dry-run` | | flag | off | Preview as markdown without saving |
-| `--config-ui` | | flag | off | Launch the configuration TUI |
-| `--verbose` | `-v` | flag | off | INFO-level logging |
+| `--setup` | | flag | off | Interactive setup wizard (alias: `--config-ui`) |
+| `--install-extension` | | flag | off | Register the browser extension's native host |
+| `--verbose` | `-v` | flag | off | INFO-level console logging |
 | `--debug` | | flag | off | DEBUG-level logging |
 | `--log-file PATH` | | path | — | Write logs to a file (rotated) |
 | `--json-logs` | | flag | off | Emit structured JSON log lines |
@@ -613,8 +709,8 @@ obsidian-clipper -s --template "{{#if ocr}}## OCR\n{{ocr}}{{/if}}{{#if text}}\n#
 
 ### Note-target resolution
 
-- A path ending in `.md` → the **parent directory** is used (a new note is created there),
-  unless `--append` is set (then it's treated as the note to append to).
+- A path ending in `.md` → that note; captures are **appended** (it's created if
+  missing). With `--new-note`, a new note is created in its folder instead.
 - A path ending in `/` → a directory; a new note is created inside it.
 - A bare name without `/` or `.md` → treated as a directory (a hint is logged).
 
@@ -622,8 +718,8 @@ obsidian-clipper -s --template "{{#if ocr}}## OCR\n{{ocr}}{{/if}}{{#if text}}\n#
 
 ```bash
 obsidian-clipper                              # text + citation → default note
-obsidian-clipper -n "Research/ML.md"          # target a specific note
-obsidian-clipper --append -n "Journal.md"     # append
+obsidian-clipper -n "Research/ML.md"          # append to a specific note
+obsidian-clipper -n "Clippings/"              # new note per capture in a folder
 obsidian-clipper -s                           # screenshot + OCR + citation
 obsidian-clipper -s --no-ocr                  # screenshot only
 obsidian-clipper -s --annotate --image-format webp
@@ -638,8 +734,8 @@ obsidian-clipper --debug --json-logs --log-file /tmp/clipper.log
 
 | Code | Meaning |
 |------|---------|
-| `0` | Success |
-| `1` | Error (connection failure, no content, validation/capture error) |
+| `0` | Success (including a capture queued because Obsidian was unreachable) |
+| `1` | Error (no content, validation/capture error, cancelled screenshot) |
 | `130` | Interrupted (`Ctrl+C`) |
 
 ---
@@ -691,7 +787,8 @@ appending). Tags come from:
 ### File naming
 
 When the target is a directory, a new note is named from a content preview plus a
-6-character hash (BLAKE2b) to prevent collisions:
+6-character hash of the content and timestamp, so capturing the same text twice
+creates two notes. Characters that break wikilinks (`# ^ [ ] |`) are removed:
 
 ```
 00-Inbox/Captured text preview a1b2c3.md
@@ -701,11 +798,14 @@ When the target is a directory, a new note is named from a content preview plus 
 
 ## Fallbacks & Resilience
 
-### `obsidian://` URI fallback
+### Offline queue
 
-If the Local REST API is unreachable, the clipper retries via the
-`obsidian://new` URI scheme (opened with `xdg-open`) as a last resort. Long
-captures may exceed URI length limits — a warning is logged when that's likely.
+If Obsidian isn't running (connection refused), the capture — including its
+screenshot — is saved to `$XDG_STATE_HOME/obsidian-clipper/queue/` (default
+`~/.local/state/obsidian-clipper/queue/`) and you get a "capture queued"
+notification. After the next successful capture, queued entries are delivered
+oldest-first to their original destination (new note, appended note, or daily
+note). Connection-refused fails immediately, so this takes well under a second.
 
 ### No-display detection
 
@@ -715,8 +815,9 @@ capture requires a graphical session.
 
 ### Transport-level retries
 
-The HTTP client retries transient failures (`429`, `5xx`) with exponential
-backoff (3 attempts). Citation detection retries to survive hotkey focus jitter.
+Idempotent requests (`GET`/`PUT`) are retried twice on `429`/`5xx` or a dropped
+keep-alive connection. Appends (`POST`) are never retried, so content is never
+duplicated. Citation detection retries to survive hotkey focus jitter.
 
 ---
 
@@ -724,8 +825,8 @@ backoff (3 attempts). Citation detection retries to survive hotkey focus jitter.
 
 ### Self-contained `.deb`
 
-Build a single `.deb` that bundles the app and **all** Python dependencies, with
-system capture tools pulled in automatically:
+Build a small `.deb` (the app has no required Python dependencies), with system
+capture tools pulled in automatically:
 
 ```bash
 scripts/build-deb.sh
@@ -734,10 +835,18 @@ scripts/build-deb.sh
 sudo apt install ./dist/obsidian-clipper_*.deb   # installs + Recommends (xclip, flameshot, …)
 ```
 
-- **Architecture:** `all` (pure Python) — works on any Debian/Ubuntu arch.
-- **Hard runtime dep:** `python3 (>= 3.10)` only.
-- **Recommends:** `xclip`, `tesseract-ocr`, `libnotify-bin`, `xdotool`, `flameshot`.
-- **Suggests:** `wl-clipboard`, `grim`, `slurp`, `scrot` (Wayland / alternatives).
+- **Architecture:** `all` (pure Python, nothing compiled bundled) — any arch, any
+  system Python ≥ 3.11.
+- **Hard runtime dep:** `python3 (>= 3.11)` only.
+- **Recommends:** `xclip`, `wl-clipboard`, `tesseract-ocr`, `libnotify-bin`, `xdotool`,
+  `flameshot`, `python3-pil` (webp/jpeg + better OCR).
+- **Suggests:** `grim`, `slurp`, `scrot`, `gnome-screenshot`, `kde-spectacle`, `fzf | rofi`.
+- **Desktop integration:** an *Obsidian Clipper* launcher in the app menu
+  (`/usr/share/applications/obsidian-clipper.desktop`). Right-click it for
+  **Screenshot + OCR**, **Capture Clipboard** and **Install Keyboard
+  Shortcuts**. Icons are installed under `/usr/share/icons/hicolor/`.
+- **Clean builds:** `scripts/build-deb.sh` removes `build/`, `*.egg-info` and
+  any older `dist/obsidian-clipper_*.deb` before building.
 
 The installed `/usr/bin/obsidian-clipper` wrapper execs the bundled module, so
 keyboard shortcuts just call `obsidian-clipper`.
@@ -753,22 +862,45 @@ dependencies automatically.
 
 ## Keyboard Shortcuts
 
-### GNOME (X11 / Wayland)
-
-Register global shortcuts with `gsettings` (text: `Ctrl+Alt+C`, screenshot:
-`Ctrl+Alt+S`):
+Register the default shortcuts (text `Ctrl+Alt+C`, screenshot `Ctrl+Alt+S`):
 
 ```bash
-# Text capture
-gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom3/ name 'Obsidian Clipper Text'
-gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom3/ command 'obsidian-clipper'
-gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom3/ binding '<Primary><Alt>c'
-
-# Screenshot
-gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom2/ name 'Obsidian Clipper Screenshot'
-gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom2/ command 'obsidian-clipper -s'
-gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom2/ binding '<Primary><Alt>s'
+obsidian-clipper --install-shortcuts
+obsidian-clipper --uninstall-shortcuts   # remove them again
 ```
+
+Shortcuts run the absolute path of the `obsidian-clipper` that registered them,
+so they work even when the desktop's `$PATH` lacks `~/.local/bin`. Re-run the
+command if you move the install.
+
+### GNOME (X11 / Wayland)
+
+`--install-shortcuts` adds two entries under Settings → Keyboard → Custom
+Shortcuts (`obsidian-clipper-text`, `obsidian-clipper-screenshot`). Your other
+custom shortcuts are left alone. Before binding a key it checks GNOME's
+built-in shortcuts and your own; if the key is taken, that shortcut is skipped
+and the owner is named. Re-running it is safe. To change a key, edit it in
+Settings.
+
+To do it by hand, note that GNOME only honours entries listed in
+`custom-keybindings`, so the path has to be appended there as well:
+
+```bash
+S=org.gnome.settings-daemon.plugins.media-keys
+P=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/obsidian-clipper-text/
+gsettings set $S.custom-keybinding:$P name 'Obsidian Clipper: capture text'
+gsettings set $S.custom-keybinding:$P command 'obsidian-clipper'
+gsettings set $S.custom-keybinding:$P binding '<Primary><Alt>c'
+# append $P to the existing list (don't replace it):
+gsettings get $S custom-keybindings   # e.g. ['/…/custom0/']
+gsettings set $S custom-keybindings "['/…/custom0/', '$P']"
+```
+
+### KDE Plasma (X11 / Wayland)
+
+System Settings → Keyboard → Shortcuts → **Add New → Command or Script**. Add
+`obsidian-clipper` on `Ctrl+Alt+C` and `obsidian-clipper -s` on `Ctrl+Alt+S`.
+`--install-shortcuts` prints these commands with the full path.
 
 ### Sway
 
@@ -795,9 +927,11 @@ bind = CTRL_ALT, s, exec, obsidian-clipper -s
 - Ensure Obsidian is running and the **Local REST API** plugin is enabled.
 - Check your API key in `.env`.
 - Verify the base URL matches the plugin settings (default `https://127.0.0.1:27124`).
-- For self-signed HTTPS certs, set `OBSIDIAN_VERIFY_SSL=false`.
-- The clipper automatically falls back to the `obsidian://` URI scheme if the API
-  is unreachable.
+- "TLS certificate verification failed": run `obsidian-clipper --setup` and accept
+  the certificate download (or set `OBSIDIAN_VERIFY_SSL` to the cert's path, or
+  `false` as a last resort).
+- If Obsidian simply isn't running, captures are queued and delivered later
+  (see [Offline queue](#offline-queue)).
 
 ### "No text selected"
 
@@ -817,7 +951,7 @@ bind = CTRL_ALT, s, exec, obsidian-clipper -s
 
 - Verify the tool is installed and on `PATH`.
 - Force a tool: `obsidian-clipper -s --screenshot-tool flameshot`
-- For corrupted output, try `--image-format png --image-quality 100`.
+- Pressing Esc in the selection tool cancels the capture; nothing is saved.
 
 ### Citation not detected
 
@@ -840,8 +974,7 @@ obsidian-clipper --debug --json-logs                  # structured JSON logs
 ### Setup
 
 ```bash
-uv sync --all-extras          # install with dev dependencies
-uv run pre-commit install     # optional: install hooks
+uv sync --all-extras          # dev tools + the optional Pillow extra
 ```
 
 ### Tests
@@ -856,182 +989,77 @@ OBSIDIAN_API_KEY=your_key uv run pytest -m integration   # live-API tests
 ### Code quality
 
 ```bash
-uv run ruff check .          # lint
+uv run ruff check .          # lint (includes import sorting)
+uv run ruff format .         # format
 uv run mypy obsidian_clipper # type check
-uv run black obsidian_clipper tests && uv run isort obsidian_clipper tests
-uv run bandit -r obsidian_clipper/ -ll     # security (Medium+)
 ```
 
 ### CI
 
 The GitHub Actions pipeline (`.github/workflows/ci.yml`) runs on every push/PR:
 
-1. **Test matrix** — Python 3.10, 3.11, 3.12
-2. **Lint** — ruff
-3. **Type check** — mypy
-4. **Security** — pip-audit (dependencies), bandit (code)
+1. **Lint & format** — ruff
+2. **Type check** — mypy
+3. **Tests** — Python 3.11–3.13, `-m "not integration"`, coverage ≥ 85%
 
 ---
 
 ## Python API Reference
 
-Obsidian Clipper can also be used as a library. Top-level imports:
+Obsidian Clipper is primarily a CLI; the supported library surface is small:
 
 ```python
-from obsidian_clipper import (
-    ObsidianClient, Config, get_config, set_config,
-    get_selected_text, get_citation, Citation, SourceType,
-)
+from obsidian_clipper import ObsidianClient, Config, get_config, set_config
+from obsidian_clipper import ClipperError, APIConnectionError  # etc.
 ```
 
 ### `ObsidianClient`
 
-Client for the Obsidian Local REST API.
+Stdlib (`http.client` + `ssl`) client for the Local REST API; one keep-alive
+connection per client.
 
 ```python
-from obsidian_clipper import ObsidianClient
-from obsidian_clipper.config import Config
+config = Config(api_key="your_key", _loaded=True)   # _loaded=True: skip env/.env loading
 
-config = Config(api_key="your_key")
-client = ObsidianClient(config)
-
-# Connection & vault
-client.check_connection()                              # → bool
-client.list_vault_files()                              # → list[str]  (all files)
-
-# Notes
-client.create_note("Notes/New.md", "# Hello")          # → bool
-client.append_to_note("Notes/New.md", "more")          # → bool
-client.ensure_note_exists("Notes/New.md")              # → bool (creates if missing)
-
-# Images
-client.upload_image("/tmp/screenshot.png",
-                    dest_filename="capture.png",
-                    dest_dir="Attachments/")           # → bool
-
-# Search & metadata
-client.search("query", context_length=200)             # → list[dict]
-client.search_simple("query")                          # → list[str]
-client.get_tags()                                      # → dict[str, dict]
-client.list_directory("Notes/")                        # → list[str]
-
-# Obsidian interaction
-client.open_note("Notes/New.md", new_leaf=False)       # → bool
-client.get_active_file()                               # → str | None
-
-# Periodic notes (period validated: daily/weekly/monthly/quarterly/yearly)
-client.get_periodic_note("daily")                      # → str | None
-client.append_periodic_note("daily", "- captured item")# → bool
-
-# Context manager ensures the HTTP session is closed
-with ObsidianClient(config) as c:
-    c.append_to_note("Notes.md", "Content")
+with ObsidianClient(config) as client:
+    client.check_connection()                         # → bool
+    client.server_status()                            # → dict (incl. "authenticated")
+    client.list_notes()                               # → list[str] (all .md paths)
+    client.create_note("Notes/New.md", "# Hello")     # → bool
+    client.ensure_note_exists("Notes/Log.md")         # → bool (creates if missing)
+    client.append_to_note("Notes/Log.md", "more")     # → bool
+    client.upload_image("/tmp/shot.png", "shot.png")  # → bool
+    client.append_periodic_note("daily", "- item")    # → bool
+    client.open_note("Notes/New.md")                  # → bool
 ```
 
-#### Path validation
-
-Every API path is validated to block traversal and Windows drive letters:
-
-```python
-from obsidian_clipper import validate_path
-validate_path("../etc/passwd")   # raises PathSecurityError
-```
+Write methods raise `APIConnectionError` when Obsidian is unreachable (so callers
+can queue), and return `False` for other failures (HTTP errors, timeouts).
+Every vault path is validated against traversal (`PathSecurityError`).
 
 ### `Config`
 
 ```python
-from obsidian_clipper.config import Config, get_config, set_config
-
-config = get_config()                                   # global singleton
-config = Config(api_key="...", base_url="http://127.0.0.1:27124")
-errors = config.validate()                              # → list[str] (empty if valid)
-set_config(config)                                      # replace the singleton
-```
-
-### Capture utilities
-
-```python
-from obsidian_clipper import (
-    get_selected_text, get_active_window_title, copy_to_clipboard,
-    take_screenshot, ocr_image, ScreenshotCapture, create_temp_screenshot,
-)
-
-text = get_selected_text()                  # primary selection
-text = get_selected_text("clipboard")       # clipboard
-title = get_active_window_title()           # focused window title
-copy_to_clipboard("hello", clipboard="primary")
-
-# Screenshots
-take_screenshot("/tmp/shot.png", tool="auto")
-ocr_image("/tmp/shot.png", language="eng")  # → str
-
-with ScreenshotCapture(perform_ocr=True) as cap:
-    path, ocr_text = cap.capture()
-```
-
-### `Citation`
-
-```python
-from obsidian_clipper import get_citation, Citation, SourceType
-
-citation = get_citation()                   # auto-detect from active window
-if citation:
-    citation.title           # "Book.pdf"
-    citation.page            # "42"
-    citation.source          # "Evince"
-    citation.source_type     # SourceType.PDF
-    citation.format_markdown()  # " — *Book.pdf, p. 42* · Evince"
-    citation.get_auto_tags()    # ["pdf", "research"]
-```
-
-Individual parsers are also available: `parse_pdf_citation`,
-`parse_epub_citation`, `parse_browser_citation`, `parse_jetbrains_citation`,
-`parse_code_editor_citation`, `parse_sublime_citation`, `parse_zotero_citation`,
-`parse_libreoffice_citation`, `parse_texstudio_citation`, and
-`parse_generic_citation`.
-
-### `CaptureSession`
-
-Holds a capture and renders markdown:
-
-```python
-from obsidian_clipper.workflow.session import CaptureSession
-from obsidian_clipper import Citation, SourceType
-
-session = CaptureSession(
-    text="Captured text",
-    citation=Citation(title="Book.pdf", page="42", source="Evince", source_type=SourceType.PDF),
-    tags=["research"],
-)
-print(session.to_markdown())
-
-# Templates resolve @file / named / inline and support {{#if}} {{#unless}} {{#each}}
-session.template = "{{#if citation}}>{{citation}}\n{{/if}}{{text}}"
-print(session.to_markdown())
+config = get_config()                       # global singleton (env + .env files)
+config.load(prefix="work")                  # apply OBSIDIAN_WORK_* overrides
+errors = config.validate()                  # → list[str] (empty if valid)
+set_config(config)
 ```
 
 ### Exceptions
 
-All errors derive from `ClipperError`:
+All errors derive from `ClipperError` (keyword arguments are kept in `.context`):
 
 | Exception | Raised when |
 |-----------|-------------|
 | `ConfigurationError` | Config is invalid/missing |
 | `APIConnectionError` | Can't reach the Local REST API |
-| `APIRequestError` | An API request failed |
+| `APIRequestError` | A request failed (timeout, protocol error) |
 | `CaptureError` | Content capture failed |
 | `ScreenshotError` | Screenshot capture failed |
+| `ScreenshotCancelled` | The user pressed Esc during selection |
 | `OCRError` | OCR processing failed |
 | `PathSecurityError` | A path failed security validation |
-
-```python
-from obsidian_clipper import ClipperError, ConfigurationError, APIConnectionError
-
-try:
-    ...
-except ConfigurationError as e:
-    print(e.message, e.context)
-```
 
 ---
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -56,7 +55,7 @@ class TestUserProfiles:
             '[profiles.academic]\ntags = "academic,paper"\nnote = "Academic/"\nocr = true\n'
         )
 
-        with patch.object(Path, "home", return_value=tmp_path):
+        with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(tmp_path / ".config")}):
             profiles = _load_user_profiles()
 
         assert "academic" in profiles
@@ -71,7 +70,7 @@ class TestUserProfiles:
             '[profiles.meeting]\ntags = "meeting"\nnote = "Meetings/"\n'
         )
 
-        with patch.object(Path, "home", return_value=tmp_path):
+        with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(tmp_path / ".config")}):
             profile = get_profile("meeting")
 
         assert profile["tags"] == "meeting"
@@ -81,7 +80,7 @@ class TestUserProfiles:
         """Test graceful handling when profiles.toml doesn't exist."""
         from obsidian_clipper.config import _load_user_profiles
 
-        with patch.object(Path, "home", return_value=tmp_path):
+        with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(tmp_path / ".config")}):
             profiles = _load_user_profiles()
         assert profiles == {}
 
@@ -93,7 +92,7 @@ class TestUserProfiles:
         config_dir.mkdir(parents=True)
         (config_dir / "profiles.toml").write_text("this is not valid toml [[[[")
 
-        with patch.object(Path, "home", return_value=tmp_path):
+        with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(tmp_path / ".config")}):
             profiles = _load_user_profiles()
         assert profiles == {}
 
@@ -142,7 +141,9 @@ class TestTemplateIfConditionals:
     def test_conditional_included_when_truthy(self):
         session = CaptureSession(
             text="Hello",
-            citation=Citation(title="Test", source="Browser", source_type=SourceType.BROWSER),
+            citation=Citation(
+                title="Test", source="Browser", source_type=SourceType.BROWSER
+            ),
         )
         session.template = "{{#if citation}}Source: {{source}}{{/if}}"
         md = session.to_markdown()
@@ -156,7 +157,9 @@ class TestTemplateIfConditionals:
 
     def test_multiple_conditionals(self):
         session = CaptureSession(text="Hello", tags=["web"])
-        session.template = "{{#if text}}Text: {{text}}{{/if}}\n{{#if tags}}Tags: {{tags}}{{/if}}"
+        session.template = (
+            "{{#if text}}Text: {{text}}{{/if}}\n{{#if tags}}Tags: {{tags}}{{/if}}"
+        )
         md = session.to_markdown()
         assert "Text: Hello" in md
         assert "Tags: web" in md
@@ -180,7 +183,9 @@ class TestTemplatePlaceholders:
     def test_source_placeholder(self):
         session = CaptureSession(
             text="Hello",
-            citation=Citation(title="Test", source="Chrome", source_type=SourceType.BROWSER),
+            citation=Citation(
+                title="Test", source="Chrome", source_type=SourceType.BROWSER
+            ),
         )
         session.template = "From: {{source}}"
         md = session.to_markdown()
@@ -253,7 +258,9 @@ class TestTemplateConditionals:
     def test_if_and_unless_combined(self):
         """Test using both {{#if}} and {{#unless}} in same template."""
         session = CaptureSession(text="Hello")
-        session.template = "{{#if text}}Has text{{/if}} {{#unless ocr}}No OCR{{/unless}}"
+        session.template = (
+            "{{#if text}}Has text{{/if}} {{#unless ocr}}No OCR{{/unless}}"
+        )
         md = session.to_markdown()
         assert "Has text" in md
         assert "No OCR" in md
@@ -289,7 +296,7 @@ class TestExternalTemplateFiles:
         session = CaptureSession(text="Paper notes")
         session.template = "research"
 
-        with patch("obsidian_clipper.workflow.session.Path.home", return_value=tmp_path):
+        with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(tmp_path / ".config")}):
             md = session.to_markdown()
         assert "Research: Paper notes" in md
 
@@ -404,7 +411,9 @@ class TestSessionRefactor:
 
     def test_render_source_label(self):
         session = CaptureSession(
-            citation=Citation(title="Book", source="Chrome", source_type=SourceType.BROWSER),
+            citation=Citation(
+                title="Book", source="Chrome", source_type=SourceType.BROWSER
+            ),
         )
         result = session._render_source_label()
         assert "Book" in result

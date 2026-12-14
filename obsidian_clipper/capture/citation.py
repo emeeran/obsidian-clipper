@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
@@ -70,9 +71,7 @@ SUBLIME_PATTERN = re.compile(
 )
 
 # Zotero: "Title - Zotero" or "Title - Zotero Library"
-ZOTERO_PATTERN = re.compile(
-    r"(.+?)\s*[—\-–]\s*Zotero", re.IGNORECASE
-)
+ZOTERO_PATTERN = re.compile(r"(.+?)\s*[—\-–]\s*Zotero", re.IGNORECASE)
 
 # LibreOffice: "Document.odt — LibreOffice Writer" or "Untitled 1 — LibreOffice Writer"
 LIBREOFFICE_PATTERN = re.compile(
@@ -81,9 +80,7 @@ LIBREOFFICE_PATTERN = re.compile(
 )
 
 # TeXstudio: "file.tex - TeXstudio [*,+]"
-TEXSTUDIO_PATTERN = re.compile(
-    r"(.+?)\s*-\s*TeXstudio", re.IGNORECASE
-)
+TEXSTUDIO_PATTERN = re.compile(r"(.+?)\s*-\s*TeXstudio", re.IGNORECASE)
 
 # Reader apps whose titles should be skipped by the generic fallback parser
 READER_APP_PATTERN = re.compile(
@@ -99,7 +96,6 @@ PDF_READER_APP_PATTERN = re.compile(
 # Citation detection retry configuration
 CITATION_RETRY_ATTEMPTS = 6
 CITATION_RETRY_DELAY = 0.12  # seconds between attempts
-CITATION_RETRY_BACKOFF = 1.0  # constant delay (no exponential backoff)
 
 # ---------------------------------------------------------------------------
 # Helper functions
@@ -235,9 +231,7 @@ def _parse_document_citation(
         )
 
     # -- Zathura: "Document.pdf (42/100)" ----------------------------------
-    zathura_match = re.match(
-        r"(.+\.pdf)\s*\((\d+)/\d+\)", window_title, re.IGNORECASE
-    )
+    zathura_match = re.match(r"(.+\.pdf)\s*\((\d+)/\d+\)", window_title, re.IGNORECASE)
     if zathura_match:
         return Citation(
             title=zathura_match.group(1).strip(),
@@ -273,9 +267,7 @@ def _parse_document_citation(
         )
 
     # -- Okular (generic): "Title — Okular" with page elsewhere -------------
-    okular_generic = re.match(
-        r"(.+?)\s*[—\-–]\s*Okular", window_title, re.IGNORECASE
-    )
+    okular_generic = re.match(r"(.+?)\s*[—\-–]\s*Okular", window_title, re.IGNORECASE)
     if okular_generic:
         title = _strip_trailing_page_segment(okular_generic.group(1).strip())
         if title and len(title) > 3 and page_number:
@@ -317,9 +309,7 @@ def _parse_document_citation(
 
     # -- Generic file extension match (.pdf / .epub) -----------------------
     ext = r"\.pdf" if source_type is SourceType.PDF else r"\.epub"
-    generic_match = re.search(
-        rf"([^\n]+{ext})", window_title, re.IGNORECASE
-    )
+    generic_match = re.search(rf"([^\n]+{ext})", window_title, re.IGNORECASE)
     if generic_match:
         if not page_number:
             return None
@@ -332,7 +322,9 @@ def _parse_document_citation(
 
     # -- Known reader app in title without file extension -------------------
     if source_type is SourceType.PDF:
-        reader_match = re.search(r"(Okular|Evince|Zathura)", window_title, re.IGNORECASE)
+        reader_match = re.search(
+            r"(Okular|Evince|Zathura)", window_title, re.IGNORECASE
+        )
         if reader_match and page_number:
             title = _strip_trailing_page_segment(
                 re.sub(
@@ -369,9 +361,8 @@ def parse_epub_citation(window_title: str) -> Citation | None:
     if not window_title:
         return None
     # Guard: only proceed if this looks like an EPUB context
-    if (
-        ".epub" not in window_title.lower()
-        and not EPUB_APP_PATTERN.search(window_title)
+    if ".epub" not in window_title.lower() and not EPUB_APP_PATTERN.search(
+        window_title
     ):
         return None
     return _parse_document_citation(window_title, SourceType.EPUB)
@@ -427,9 +418,7 @@ def parse_code_editor_citation(window_title: str) -> Citation | None:
         return None
 
     # VSCode: "filename.py - project - Visual Studio Code"
-    vscode_match = re.match(
-        r"(.+?)\s*-\s*(.+?)\s*-\s*Visual Studio Code", window_title
-    )
+    vscode_match = re.match(r"(.+?)\s*-\s*(.+?)\s*-\s*Visual Studio Code", window_title)
     if vscode_match:
         return Citation(
             title=vscode_match.group(1).strip(),
@@ -597,20 +586,15 @@ def _try_get_citation() -> Citation | None:
 
 
 def get_citation() -> Citation | None:
-    """Auto-detect citation from active window.
+    """Auto-detect a citation from the active window.
 
-    Tries PDF readers, browsers, and code editors in order.
-    Retries briefly because global hotkeys can momentarily shift focus
-    to transient windows (e.g. Flameshot / GNOME Shell) before returning.
-
-    Returns:
-        Citation object if source detected, None otherwise.
+    Retries briefly because global hotkeys can momentarily shift focus to
+    transient windows (e.g. Flameshot / GNOME Shell) before returning.
     """
-    from ..utils import retry_with_backoff
-
-    return retry_with_backoff(
-        _try_get_citation,
-        max_attempts=CITATION_RETRY_ATTEMPTS,
-        delay=CITATION_RETRY_DELAY,
-        backoff=CITATION_RETRY_BACKOFF,
-    )
+    for attempt in range(CITATION_RETRY_ATTEMPTS):
+        citation = _try_get_citation()
+        if citation is not None:
+            return citation
+        if attempt < CITATION_RETRY_ATTEMPTS - 1:
+            time.sleep(CITATION_RETRY_DELAY)
+    return None

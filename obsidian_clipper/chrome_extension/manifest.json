@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "Obsidian Clipper",
+  "version": "1.0.5",
+  "description": "Send the selected text, page title and URL to Obsidian via the obsidian-clipper app.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmGOIYlXbZLBm9d0gLf4ckETcJQn6QVmxAx0BfKqcDTV+cZkAOIc+xDmElZe6xObpZGS4+uiCwjLiOxc7gh76psbiliYxXrBpBufSmNTph9vaLXupkezFMOlPYga6NLMxs9RCYh0BiFG1tTqBeIg6rIYeXJ1+Cr3t55uWHF/Uj3UVmeeVGlft4Gg1YDjl/aBUlomYYvDesWoEWB46yIKVIabhKNDbQvVck5XNI1KGOKbcmOBI91BKWB11Tod6YyW+Is+vJg3f/25RTRYcPZkEv9Me8m39dWxdSt+jsKN3aLDxd8yLWy2/3jh/dV+gZqmBlhp/BVdqM5/QP1G33f2uMQIDAQAB",
+  "permissions": ["nativeMessaging", "contextMenus", "activeTab", "scripting"],
+  "background": { "service_worker": "background.js" },
+  "action": {
+    "default_title": "Clip selection to Obsidian",
+    "default_icon": { "16": "icons/16.png", "48": "icons/48.png", "128": "icons/128.png" }
+  },
+  "icons": { "16": "icons/16.png", "48": "icons/48.png", "128": "icons/128.png" },
+  "commands": {
+    "clip": {
+      "suggested_key": { "default": "Alt+Shift+O" },
+      "description": "Clip selection to Obsidian"
+    }
+  }
+}

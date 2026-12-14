@@ -13,6 +13,9 @@ from obsidian_clipper.capture import (
     SourceType,
     get_citation,
     ocr_image,
+    take_screenshot,
+)
+from obsidian_clipper.capture.citation import (
     parse_browser_citation,
     parse_citation_from_window_title,
     parse_code_editor_citation,
@@ -24,7 +27,6 @@ from obsidian_clipper.capture import (
     parse_sublime_citation,
     parse_texstudio_citation,
     parse_zotero_citation,
-    take_screenshot,
 )
 from obsidian_clipper.exceptions import ScreenshotError
 
@@ -150,9 +152,7 @@ class TestCitationParsing:
 
     def test_parse_jetbrains_citation_intellij(self):
         """Test parsing IntelliJ IDEA citation."""
-        citation = parse_jetbrains_citation(
-            "Main.java — my-project — IntelliJ IDEA"
-        )
+        citation = parse_jetbrains_citation("Main.java — my-project — IntelliJ IDEA")
         assert citation is not None
         assert citation.title == "Main.java"
         assert citation.source == "IntelliJ IDEA"
@@ -160,18 +160,14 @@ class TestCitationParsing:
 
     def test_parse_jetbrains_citation_pycharm(self):
         """Test parsing PyCharm citation."""
-        citation = parse_jetbrains_citation(
-            "app.py — backend — PyCharm"
-        )
+        citation = parse_jetbrains_citation("app.py — backend — PyCharm")
         assert citation is not None
         assert citation.title == "app.py"
         assert citation.source == "PyCharm"
 
     def test_parse_jetbrains_citation_webstorm(self):
         """Test parsing WebStorm citation."""
-        citation = parse_jetbrains_citation(
-            "index.tsx — frontend — WebStorm"
-        )
+        citation = parse_jetbrains_citation("index.tsx — frontend — WebStorm")
         assert citation is not None
         assert citation.title == "index.tsx"
         assert citation.source == "WebStorm"
@@ -202,9 +198,7 @@ class TestCitationParsing:
 
     def test_parse_zotero_citation(self):
         """Test parsing Zotero citation."""
-        citation = parse_zotero_citation(
-            "Deep Learning — Zotero"
-        )
+        citation = parse_zotero_citation("Deep Learning — Zotero")
         assert citation is not None
         assert citation.title == "Deep Learning"
         assert citation.source == "Zotero"
@@ -216,9 +210,7 @@ class TestCitationParsing:
 
     def test_parse_libreoffice_citation_writer(self):
         """Test parsing LibreOffice Writer citation."""
-        citation = parse_libreoffice_citation(
-            "Research Paper.odt — LibreOffice Writer"
-        )
+        citation = parse_libreoffice_citation("Research Paper.odt — LibreOffice Writer")
         assert citation is not None
         assert citation.title == "Research Paper.odt"
         assert citation.source == "LibreOffice Writer"
@@ -330,7 +322,7 @@ class TestCitationParsing:
         citation = parse_generic_citation("Book Title — Okular")
         assert citation is None
 
-    @patch("obsidian_clipper.utils.retry.time.sleep")
+    @patch("obsidian_clipper.capture.citation.time.sleep")
     @patch("obsidian_clipper.capture.citation.get_active_window_title")
     def test_get_citation_skips_transient_titles(self, mock_title, mock_sleep):
         """Test citation detection retries through transient tool window titles."""

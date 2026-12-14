@@ -129,7 +129,6 @@ class TestParseArgs:
         with patch("sys.argv", ["clipper"]):
             args = parse_args()
             assert args.screenshot is False
-            assert args.ocr is True
             assert args.no_ocr is False
             assert args.note is None
             assert args.screenshot_tool == "auto"
@@ -174,25 +173,22 @@ class TestParseArgs:
 class TestValidateConfig:
     """Tests for configuration validation."""
 
-    @patch("obsidian_clipper.cli.main.get_config")
-    def test_valid_config(self, mock_get_config):
-        """Test validation passes with valid config."""
-        mock_config = MagicMock()
-        mock_config.validate.return_value = []
-        mock_get_config.return_value = mock_config
+    def test_valid_config(self):
+        config = MagicMock()
+        config.validate.return_value = []
+        validate_config(config)  # should not raise
 
-        # Should not raise
-        validate_config()
+    def test_invalid_config(self):
+        config = MagicMock()
+        config.validate.return_value = ["API key is required"]
+        with pytest.raises(ConfigurationError, match="API key is required"):
+            validate_config(config)
 
-    @patch("obsidian_clipper.cli.main.get_config")
-    def test_invalid_config(self, mock_get_config):
-        """Test validation fails with invalid config."""
-        mock_config = MagicMock()
-        mock_config.validate.return_value = ["API key is required"]
-        mock_get_config.return_value = mock_config
-
-        with pytest.raises(ConfigurationError):
-            validate_config()
+    def test_vault_named_in_error(self):
+        config = MagicMock()
+        config.validate.return_value = ["bad"]
+        with pytest.raises(ConfigurationError, match="Vault 'work'"):
+            validate_config(config, "work")
 
 
 class TestPrepareCaptureSession:
@@ -522,58 +518,6 @@ class TestMain:
 
         assert result == 1
         mock_notify_error.assert_called()
-
-
-class TestURIFallback:
-    """Tests for Obsidian URI fallback."""
-
-    @patch("obsidian_clipper.cli.main.notify_success")
-    @patch("obsidian_clipper.cli.main.subprocess.run")
-    def test_save_via_uri_success(self, mock_run, mock_notify):
-        """Test URI fallback succeeds when xdg-open returns 0."""
-        from obsidian_clipper.cli.main import _save_via_uri
-
-        mock_run.return_value = MagicMock(returncode=0)
-
-        session = CaptureSession(text="Hello world")
-        result = _save_via_uri(session, "MyVault")
-
-        assert result is True
-        call_args = mock_run.call_args
-        uri = call_args[0][0][1]
-        assert uri.startswith("obsidian://new?")
-        assert "vault=MyVault" in uri
-
-    @patch("obsidian_clipper.cli.main.subprocess.run")
-    def test_save_via_uri_failure(self, mock_run):
-        """Test URI fallback returns False when xdg-open fails."""
-        from obsidian_clipper.cli.main import _save_via_uri
-
-        mock_run.return_value = MagicMock(returncode=1)
-
-        session = CaptureSession(text="Hello world")
-        result = _save_via_uri(session)
-
-        assert result is False
-
-    @patch("obsidian_clipper.cli.main.subprocess.run", side_effect=FileNotFoundError)
-    def test_save_via_uri_no_xdg_open(self, mock_run):
-        """Test URI fallback returns False when xdg-open not found."""
-        from obsidian_clipper.cli.main import _save_via_uri
-
-        session = CaptureSession(text="Hello")
-        result = _save_via_uri(session)
-
-        assert result is False
-
-    def test_save_via_uri_empty_content(self):
-        """Test URI fallback returns False for empty session."""
-        from obsidian_clipper.cli.main import _save_via_uri
-
-        session = CaptureSession()
-        result = _save_via_uri(session)
-
-        assert result is False
 
 
 class TestDailyNoteAndOpen:

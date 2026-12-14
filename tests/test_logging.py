@@ -6,7 +6,7 @@ import json
 import logging
 from pathlib import Path
 
-from obsidian_clipper.utils.logging import _JsonFormatter, get_logger, setup_logging
+from obsidian_clipper.utils.logging import _JsonFormatter, setup_logging
 
 
 class TestSetupLogging:
@@ -36,6 +36,19 @@ class TestSetupLogging:
         finally:
             logger.handlers = old_handlers
 
+    def test_file_records_info_when_console_is_quiet(self, tmp_path: Path):
+        logger = logging.getLogger("obsidian_clipper")
+        old_handlers = list(logger.handlers)
+        log_file = tmp_path / "test.log"
+        try:
+            setup_logging(level="WARNING", log_file=log_file)
+            console, file_handler = logger.handlers
+            assert console.level == logging.WARNING
+            assert file_handler.level == logging.INFO
+            assert logger.level == logging.INFO
+        finally:
+            logger.handlers = old_handlers
+
     def test_clears_existing_handlers(self):
         logger = logging.getLogger("obsidian_clipper")
         old_handlers = list(logger.handlers)
@@ -47,20 +60,18 @@ class TestSetupLogging:
             logger.handlers = old_handlers
 
 
-class TestGetLogger:
-    """Tests for get_logger function."""
-
-    def test_returns_named_logger(self):
-        logger = get_logger("test_module")
-        assert logger.name == "obsidian_clipper.test_module"
-
-
 class TestJsonFormatter:
     """Tests for the structured JSON log formatter."""
 
     def test_formats_record_as_json(self):
         record = logging.LogRecord(
-            "obsidian_clipper.x", logging.INFO, "file.py", 1, "hello %s", ("world",), None
+            "obsidian_clipper.x",
+            logging.INFO,
+            "file.py",
+            1,
+            "hello %s",
+            ("world",),
+            None,
         )
         payload = json.loads(_JsonFormatter().format(record))
 
@@ -75,7 +86,13 @@ class TestJsonFormatter:
             import sys
 
             record = logging.LogRecord(
-                "obsidian_clipper.x", logging.ERROR, "file.py", 1, "failed", (), sys.exc_info()
+                "obsidian_clipper.x",
+                logging.ERROR,
+                "file.py",
+                1,
+                "failed",
+                (),
+                sys.exc_info(),
             )
         payload = json.loads(_JsonFormatter().format(record))
 

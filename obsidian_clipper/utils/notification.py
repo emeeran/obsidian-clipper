@@ -47,8 +47,3 @@ def notify_success(title: str, message: str, icon: str | None = None) -> bool:
 def notify_error(title: str, message: str) -> bool:
     """Send an error notification."""
     return notify(title, message, "critical")
-
-
-def notify_warning(title: str, message: str) -> bool:
-    """Send a warning notification."""
-    return notify(title, message, "low")
